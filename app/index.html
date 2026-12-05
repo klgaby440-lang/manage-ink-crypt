@@ -1,6 +1,50 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ManageInk | CRYPT Enterprise</title>
-<script>try{document.documentElement.dataset.theme=localStorage.smt==="light"?"light":"dark"}catch(e){}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.smt==="light"?"light":"dark"}catch(e){}
+/* ---- CRYPT Enterprise identity gate ---- */
+const MI_API = "";
+let miIdentity = null;
+function miPanel(title, subtitle, fields, actionLabel, action, switchText, switchAction) {
+  const host = document.getElementById("mi-auth");
+  host.innerHTML = '<div class="mi-panel"><div class="lg"><i style="background:var(--sb);color:#2bde73">M</i><div><b>ManageInk</b><small>Identité CRYPT</small></div></div><h2>'+title+'</h2><p>'+subtitle+'</p><form id="mi-form">'+fields+'<div class="mi-error" id="mi-error"></div><button class="b pr w" type="submit">'+actionLabel+'</button></form><button class="b w" type="button" id="mi-switch">'+switchText+'</button></div>';
+  host.classList.add("on");
+  document.getElementById("mi-switch").onclick=switchAction;
+  document.getElementById("mi-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type=submit]');b.disabled=true;try{await action(new FormData(e.currentTarget))}catch(err){document.getElementById("mi-error").textContent=err.message||"Une erreur est survenue."}finally{b.disabled=false}};
+}
+async function miCall(path, data, method) {
+  const response=await fetch(MI_API+path,{method:method||"POST",credentials:"same-origin",headers:data?{"Content-Type":"application/json"}:{},body:data?JSON.stringify(data):undefined});
+  let result={};try{result=await response.json()}catch(e){throw new Error("Réponse illisible de ManageInk. Vérifiez les journaux du serveur.")};
+  if(!response.ok)throw new Error(result.detail||result.message||"La demande a échoué.");
+  return result;
+}
+function miLoginView(){
+  miPanel("Connexion","Connectez-vous avec votre e-mail ou votre identifiant INK.",'<label>E-mail ou INK ID</label><input name="identifier" autocomplete="username" required><label>Mot de passe CRYPT</label><input name="password" type="password" autocomplete="current-password" required>','Se connecter',async f=>{await miCall("/api/identity/login",{identifier:f.get("identifier"),password:f.get("password")});await miAfterLogin()},"Créer un compte CRYPT",miRegisterView);
+}
+function miRegisterView(){
+  miPanel("Créer un compte CRYPT","Votre mot de passe est transmis uniquement au serveur CRYPT.",'<label>Nom complet</label><input name="full_name" required minlength="2"><label>Adresse e-mail</label><input name="email" type="email" required><label>Téléphone international</label><input name="phone" placeholder="+243..." required><label>Mot de passe (10 caractères minimum)</label><input name="password" type="password" minlength="10" required><label>Pays</label><input name="country" value="RDC" required><label>Devise</label><select name="preferred_currency"><option value="CDF">CDF</option><option value="USD">USD</option></select>','Créer mon compte',async f=>{await miCall("/api/identity/register",Object.fromEntries(f.entries()));miVerifyView(f.get("email"))},"J'ai déjà un compte",miLoginView);
+}
+function miVerifyView(email){
+  miPanel("Vérifier l'adresse e-mail","Saisissez le code envoyé par CRYPT à "+email+'.','<input type="hidden" name="email" value="'+email.replace(/"/g,'&quot;')+'"><label>Code à 6 chiffres</label><input name="code" inputmode="numeric" minlength="6" maxlength="6" required>','Vérifier',async f=>{await miCall("/api/identity/verify-email",{email:f.get("email"),code:f.get("code")});miLoginView()},"Retour à la connexion",miLoginView);
+}
+function miStoreView(identity){
+  miPanel("Créer votre boutique","Votre compte CRYPT est prêt. Configurez votre premier espace commercial.",'<label>Nom de la boutique</label><input name="name" required minlength="2"><label>Téléphone</label><input name="phone" value="'+(identity.phone||"")+'"><label>Adresse</label><input name="address"><label>Devise</label><select name="currency"><option value="CDF">CDF</option><option value="USD">USD</option></select>','Créer ma boutique',async f=>{await miCall("/api/stores",Object.fromEntries(f.entries()));location.reload()},"Se déconnecter",miLogout);
+}
+async function miAfterLogin(){
+  const data=await miCall("/api/identity/session",null,"GET");
+  miIdentity=data.account;
+  if(!data.stores||!data.stores.length){miStoreView(data.account);return}
+  document.getElementById("mi-auth").classList.remove("on");
+  document.getElementById("app").style.display="";
+  window.MANAGEINK_IDENTITY=data.account;
+  window.MANAGEINK_STORES=data.stores;
+}
+async function miLogout(){await miCall("/api/identity/logout",{});miLoginView()}
+async function miInit(){
+  document.getElementById("app").style.display="none";
+  try{await miAfterLogin()}catch(e){miLoginView()}
+}
+document.addEventListener("DOMContentLoaded",miInit);
+</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Figtree:wght@400;500;600;700&display=swap"><style>
 *{box-sizing:border-box;margin:0}
 :root{--bg:#eef4f0;--cd:#fff;--bd:#d6e3da;--sl:#e3eee7;--fg:#10261a;--mu:#5b7366;--iv:#138a47;--it:#fff;--ok:#138a47;--bad:#d9402f;--wn:#b87800;--sb:#0f3a25;--ft:'Bricolage Grotesque',system-ui,sans-serif;color-scheme:light}
@@ -221,9 +265,16 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media print{#app,#lk,#ts,dialog{display:none!important}#pv{display:block;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre;padding:20px}body{overflow:visible;height:auto;background:#fff;color:#000}}
 .b:disabled{opacity:.4;pointer-events:none}.chp{display:flex;gap:8px;overflow:auto;margin:12px 0 0}.chp .b{padding:8px 14px;border-radius:99px;font-size:13px;white-space:nowrap}
-</style></head>
+</style>
+<style>
+#mi-auth{position:fixed;inset:0;z-index:10000;background:var(--bg);display:none;align-items:center;justify-content:center;padding:20px;overflow:auto}
+#mi-auth.on{display:flex}
+.mi-panel{width:min(460px,100%);background:var(--cd);border:1px solid var(--bd);border-radius:24px;padding:26px;box-shadow:0 20px 70px #0002}
+.mi-panel h2{margin:12px 0 5px}.mi-panel p{color:var(--mu);margin-bottom:14px}.mi-panel button{margin-top:14px}.mi-error{color:var(--bad);font-size:13px;min-height:20px;margin-top:8px}
+</style>
+</head>
 <body>
-<div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
+<div id="mi-auth"></div><div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
 <dialog id="dg"></dialog><div id="lk"></div><pre id="pv"></pre><div id="ts"></div><div id="sc" onclick="document.body.classList.remove('nav')"></div>
 <script>
 const $=s=>document.querySelector(s),LS=(()=>{try{return localStorage}catch(e){return{}}})(),V={};
