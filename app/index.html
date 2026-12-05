@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ManageInk | CRYPT Enterprise</title>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ManageInk | CRYPT Enterprise</title><meta name="theme-color" content="#0f3a25"><link rel="manifest" href="/app-static/manifest.webmanifest"><link rel="icon" href="/app-static/icons/manageink.svg" type="image/svg+xml"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="ManageInk">
 <script>try{document.documentElement.dataset.theme=localStorage.smt==="light"?"light":"dark"}catch(e){}
 /* ---- CRYPT Enterprise identity + multi-workspace gate ---- */
 const MI_API = "";
@@ -320,6 +320,12 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 #mi-auth.on{display:flex}
 .mi-panel{width:min(460px,100%);background:var(--cd);border:1px solid var(--bd);border-radius:24px;padding:26px;box-shadow:0 20px 70px #0002}
 .mi-panel h2{margin:12px 0 5px}.mi-panel p{color:var(--mu);margin-bottom:14px}.mi-panel button{margin-top:14px}.mi-error{color:var(--bad);font-size:13px;min-height:20px;margin-top:8px}
+#mi-network-status{position:fixed;z-index:9998;right:16px;bottom:16px;padding:9px 13px;border-radius:12px;background:#8f2e17;color:#fff;font-size:12px;font-weight:700;box-shadow:0 6px 24px #0003}
+#mi-network-status[hidden]{display:none}
+#mi-install{position:fixed;z-index:9997;right:16px;bottom:66px;border:0;border-radius:12px;background:var(--iv);color:var(--it);padding:11px 15px;font:700 13px Figtree,system-ui;box-shadow:0 6px 24px #0003;cursor:pointer}
+#mi-install[hidden]{display:none}
+#lk{z-index:10001}
+
 .mi-hub{width:min(900px,100%);margin:auto;display:flex;justify-content:center;padding:12px 0}
 .mi-panel-wide{width:min(820px,100%);max-height:calc(100dvh - 40px);overflow:auto}
 .mi-context-list{display:grid;gap:10px;margin:18px 0}
@@ -338,7 +344,7 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 </style>
 </head>
 <body>
-<div id="mi-auth"></div><div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
+<div id="mi-auth"></div><div id="mi-network-status" role="status" aria-live="polite" hidden></div><button id="mi-install" type="button" hidden>Installer ManageInk</button><div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
 <dialog id="dg"></dialog><div id="lk"></div><pre id="pv"></pre><div id="ts"></div><div id="sc" onclick="document.body.classList.remove('nav')"></div>
 <script>
 const $=s=>document.querySelector(s),LS=(()=>{try{return localStorage}catch(e){return{}}})(),V={};
@@ -518,6 +524,7 @@ function rst(){if(!confirm('Effacer TOUTES les données ? Cette action est défi
 function csv(){const r=[['ID','Produit','Qté','Seuil','PA','PV'],...D.p.map(p=>[p.id,p.n,p.q,p.t,p.a,p.v])].map(x=>x.join(';')).join('\n'),a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+r],{type:'text/csv'}));a.download='manageink_stock.csv';a.click()}
 /* ---- Verrouillage ---- */
 function showLock(){const l=$('#lk');l.innerHTML='<div><div class="lg" style="justify-content:center"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div style="text-align:left"><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><p class="mut" style="margin-top:18px">Entrez votre code PIN</p><input type="password" inputmode="numeric" id="pin" autofocus></div>';l.classList.add('on');$('#pin').oninput=e=>{if(e.target.value===D.s.pin)l.classList.remove('on')}}
-if(D.s.lock&&D.s.pin)showLock();
 draw();
-</script></body></html>
+</script>
+<script src="/app-static/offline.js"></script>
+</body></html>
