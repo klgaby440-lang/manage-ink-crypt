@@ -189,21 +189,45 @@
     state.seenTransactionIds = currentIds;
   }
 
-  async function beforePersist() {
-    if (!syncReady || suppressQueue || !storeId() || !ctxKey() || !D || !D.s) return;
+  async function prepareBeforePersist() {
+    if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) return null;
     var state = await readState();
+    var previousState = clone(state);
     var snapshot = clone(D);
-    await chargeLocalSales(snapshot, state);
-    await queueSnapshot(snapshot, state);
+    if (!Array.isArray(state.seenTransactionIds)) state.seenTransactionIds = transactionIds(snapshot);
+    else await chargeLocalSales(snapshot, state);
     await writeState(state);
+    return { state: state, previousState: previousState, snapshot: snapshot };
+  }
+
+  async function persistAndQueue() {
+    if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) {
+      return originalPersist.apply(this, arguments);
+    }
+    var prepared = await prepareBeforePersist();
+    try {
+      var result = await originalPersist.apply(this, arguments);
+      if (prepared) {
+        try {
+          if (prepared.state.initialized || admin()) {
+            await queueSnapshot(prepared.snapshot, prepared.state);
+          }
+          await writeState(prepared.state);
+        } catch (queueError) {
+          setStatus("Données locales sauvegardées · mise en file à réessayer : " + (queueError.message || "erreur de stockage"));
+          console.warn("ManageInk outbox enqueue:", queueError);
+        }
+      }
+      return result;
+    } catch (error) {
+      if (prepared) await writeState(prepared.previousState).catch(function () {});
+      throw error;
+    }
   }
 
   if (typeof window.miOfflinePersistNow === "function" && !window.__miSyncPersistWrapped) {
     originalPersist = window.miOfflinePersistNow;
-    window.miOfflinePersistNow = async function () {
-      await beforePersist();
-      return originalPersist.apply(this, arguments);
-    };
+    window.miOfflinePersistNow = persistAndQueue;
     window.__miSyncPersistWrapped = true;
   }
 
@@ -459,7 +483,14 @@
     }
     var state = await readState();
     if (!navigator.onLine) {
-      syncReady = !!state.initialized;
+      if (!Array.isArray(state.seenTransactionIds)) state.seenTransactionIds = transactionIds(D);
+      syncReady = true;
+      await writeState(state);
+      if (!state.initialized && admin() && !(await listOutbox()).length) {
+        await queueSnapshot(clone(D), state, "bootstrap");
+      } else if (state.initialized && await digest(D) !== state.lastSyncedHash) {
+        await queueSnapshot(clone(D), state, "snapshot");
+      }
       setStatus("Hors ligne · " + (await listOutbox()).length + " opération(s) dans l'outbox.");
       renderStatus();
       return;
@@ -467,18 +498,18 @@
     try {
       await registerDevice(state);
       state = await readState();
+      if (!Array.isArray(state.seenTransactionIds)) {
+        state.seenTransactionIds = transactionIds(D);
+        await writeState(state);
+      }
       await reconcilePull(state);
       state = await readState();
-      if (!state.conflict && (state.initialized || (await listOutbox()).length)) {
-        syncReady = true;
-        if ((await listOutbox()).length) await miSyncPush();
-        state = await readState();
-        if (state.initialized && !(await listOutbox()).length) await refreshDeviceLeases(state);
-      } else {
-        syncReady = false;
-      }
+      syncReady = !state.conflict;
+      if (syncReady && (await listOutbox()).length) await miSyncPush();
+      state = await readState();
+      if (state.initialized && !state.conflict && !(await listOutbox()).length) await refreshLeases(state);
     } catch (error) {
-      syncReady = !!state.initialized;
+      syncReady = !!state.initialized || !!storeId();
       setStatus("Mode local conservé · serveur indisponible : " + (error.message || "erreur réseau"));
     }
     renderStatus();
