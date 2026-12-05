@@ -223,11 +223,8 @@ app = FastAPI(
 
 @app.on_event("startup")
 def start_database_initialization():
-    Thread(
-        target=initialize_database,
-        name="manageink-db-init",
-        daemon=True
-    ).start()
+    # Les tables des espaces doivent exister avant que l'API accepte les sessions.
+    initialize_database()
 
 
 app.add_middleware(
@@ -519,7 +516,10 @@ def join_manageink_store(
     db: Session = Depends(get_db)
 ):
     workspace = _workspace_owned_by(db, workspace_id, identity["crypt_id"])
-    store_id = data.store_id.strip()
+    try:
+        store_id = str(uuid.UUID(data.store_id.strip()))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant de boutique invalide.")
     store = db.query(ManageInkStore).filter_by(id=store_id, is_active=1).first()
     if not store:
         raise HTTPException(status_code=404, detail="Aucune boutique active ne correspond à cet identifiant.")
