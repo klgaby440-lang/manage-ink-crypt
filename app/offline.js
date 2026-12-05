@@ -74,10 +74,11 @@ function miOfflinePinKey(contextKey) {
 async function miOfflineMetaGet(key) {
   try {
     const result = await miOfflineGet("meta", key);
-    return result ? result.value : null;
-  } catch (error) {
-    try { return JSON.parse(LS.getItem("mi_meta_" + key) || "null"); } catch (_) { return null; }
-  }
+    if (result) return result.value;
+  } catch (_) {}
+  // Repli nécessaire pour les métadonnées écrites avant la disponibilité d'IndexedDB.
+  try { return JSON.parse(LS.getItem("mi_meta_" + key) || "null"); }
+  catch (_) { return null; }
 }
 async function miOfflineMetaPut(key, value) {
   try {
