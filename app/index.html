@@ -61,7 +61,7 @@ function miWorkspaceView(workspaceId){
   };
   document.getElementById("mi-join-store").onsubmit=async e=>{
     e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
-    try{const storeId=new FormData(e.currentTarget).get("store_id").trim();const result=await miCall("/api/workspaces/"+encodeURIComponent(workspace.id)+"/join",{store_id:storeId});await miRefreshSession();const fresh=miSession.workspaces.find(w=>w.id===workspace.id);const store=fresh?.stores.find(s=>s.id===result.store.id);if(store)miEnterStore(fresh,store)}
+    try{const storeId=new FormData(e.currentTarget).get("store_id").trim();const result=await miCall("/api/workspaces/"+encodeURIComponent(workspace.id)+"/join",{store_id:storeId});await miRefreshSession();const fresh=miSession.workspaces.find(w=>w.id===workspace.id);const store=fresh?.stores.find(s=>s.id===result.store.id);if(store)await miEnterStore(fresh,store)}
     catch(err){document.getElementById("mi-hub-error").textContent=err.message}
     finally{b.disabled=false}
   };
