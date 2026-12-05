@@ -79,6 +79,16 @@ const api = windowObj.__miTests;
   assert.equal(sandbox.D.p[0].q, 8);
   assert.equal(sandbox.D.sa[0].unitPrice, 13);
   assert.equal(sandbox.D.sa[0].costTotal, 20);
+  assert.equal(sandbox.D.transactions[0].id, sale.id);
+  assert.equal(sandbox.D.transactions[0].type, "sale");
+  assert.equal(sandbox.D.transactions[0].lines[0].productId, 1);
+  assert.equal(sandbox.D.transactions[0].lines[0].qty, 2);
+  assert.equal(sandbox.D.transactions[0].lines[0].delta, -2);
+  const saleMovement = sandbox.D.movements.find(row => row.transactionId === sale.id);
+  assert.ok(saleMovement, "A sale must create its matching stock movement.");
+  assert.equal(saleMovement.productId, 1);
+  assert.equal(saleMovement.qty, 2);
+  assert.equal(saleMovement.delta, -2);
 
   // Un achat avec un nouveau prix recalcule le coût moyen pondéré.
   await api.commit("purchase", [{ productId: 1, qty: 3, unitPrice: 12 }], { supplier: "Fournisseur test" });
