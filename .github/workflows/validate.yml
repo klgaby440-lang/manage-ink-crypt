@@ -1,0 +1,30 @@
+name: Validate ManageInk runtime
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript syntax
+        run: |
+          node --check app/offline.js
+          node --check app/sw.js
+      - name: Check Python syntax
+        run: python -m py_compile main.py
+      - name: Check settings and offline assets are linked
+        run: |
+          grep -q 'miSettingsSave' app/offline.js
+          grep -q 'miSettingsRestore' app/offline.js
+          grep -q 'manageink-shell-v2' app/sw.js
+          grep -q '/app-static/offline.js' app/index.html
