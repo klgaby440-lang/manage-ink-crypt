@@ -1,8 +1,9 @@
-const CACHE_NAME = "manageink-shell-v2";
+const CACHE_NAME = "manageink-shell-v3";
 const APP_SHELL = [
   "/",
   "/app-static/manifest.webmanifest",
   "/app-static/offline.js",
+  "/app-static/business.js",
   "/app-static/icons/manageink.svg"
 ];
 
@@ -56,6 +57,7 @@ self.addEventListener("fetch", event => {
       // Les scripts et le manifeste sont vérifiés sur le réseau en priorité :
       // une ancienne version de l'interface ne doit pas rester bloquée dans le cache.
       const mustRefresh = url.pathname.endsWith("/offline.js") ||
+        url.pathname.endsWith("/business.js") ||
         url.pathname.endsWith("/manifest.webmanifest");
 
       if (mustRefresh) {
