@@ -218,6 +218,9 @@ window.miActivateLocalStore = async function(workspace, store) {
         if (raw) LS.removeItem("sm");
       } catch (_) {}
     }
+    // Ne jamais réutiliser les données de démonstration initialisées par l'interface
+    // lorsqu'il s'agit d'une boutique réellement nouvelle.
+    D = null;
     if (raw) {
       try { D = JSON.parse(raw); }
       catch (_) { D = null; }
@@ -310,6 +313,10 @@ window.miRefreshSession = async function() {
 
 window.miAfterLogin = async function() {
   try {
+    if (!navigator.onLine) {
+      if (await miRestoreOfflineSession()) return;
+      throw new Error("Aucune session locale disponible. Connectez-vous une première fois avec Internet.");
+    }
     await miRefreshSession();
     const cached = await miOfflineMetaGet("last_context");
     if (cached) {
