@@ -242,8 +242,28 @@ oversized_return = sync_api.sync_push(sync_api.SyncPushRequest(
 assert oversized_return["results"][0]["status"] == "conflict", oversized_return
 assert oversized_return["revision"] == 2
 
-# A durable daily server backup was created with the accepted bootstrap and sale.
-assert db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).count() == 1
+# An administrator can add a new article with a declared opening stock.
+new_product_snapshot = {
+    **sale_snapshot,
+    "p": sale_snapshot["p"] + [{
+        "id": 2, "n": "Rouleau", "q": 5, "t": 1,
+        "a": 3, "v": 7, "active": True, "barcode": ""
+    }]
+}
+product_add = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_type="snapshot", snapshot=new_product_snapshot
+    )]
+), admin_identity, db)
+assert product_add["results"][0]["status"] == "accepted", product_add
+assert product_add["revision"] == 3
+
+# A durable daily server backup was created and updated with the latest accepted snapshot.
+backup = db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).one()
+assert backup.revision == 3
+assert backup.checksum == sync_api._checksum(backup.payload_json)
 
 print("ManageInk sync backend tests: OK")
 db.close()
