@@ -16,10 +16,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Check JavaScript syntax
         run: |
           node --check app/offline.js
           node --check app/sw.js
+          node --check app/sync.js
           python - <<'PY'
           import base64
           import gzip
@@ -41,13 +46,22 @@ jobs:
               Path(f"/tmp/manageink-inline-{index}.js").write_text(source, encoding="utf-8")
           PY
           for file in /tmp/manageink-inline-*.js; do node --check "$file"; done
-      - name: Check Python syntax
-        run: python -m py_compile main.py
+      - name: Check Python syntax and sync behavior
+        run: |
+          pip install -r requirements.txt
+          python -m py_compile main.py sync_api.py tests/sync_backend_test.py
+          python tests/sync_backend_test.py
       - name: Check settings and offline assets are linked
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v3' app/sw.js
+          grep -q 'manageink-shell-v4' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
+          grep -q '/app-static/sync.js' app/index.html
+          grep -q 'app.mount' main.py
+          grep -q '/api/sync/push' sync_api.py
+          grep -q '/api/sync/pull' sync_api.py
+          grep -q 'manageink_sync_states' sync_api.py
+          grep -q 'manageink_stock_leases' sync_api.py
           grep -q 'business_engine' main.py
