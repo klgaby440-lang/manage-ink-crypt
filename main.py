@@ -386,11 +386,18 @@ def create_manageink_store(data: StoreCreate, identity: dict = Depends(current_c
         owner_crypt_id=identity["crypt_id"], name=data.name.strip(),
         phone=(data.phone or "").strip(), address=(data.address or "").strip(), currency=currency
     )
+    # Le UUID de store est généré à l'INSERT/flush par SQLAlchemy.
+    # Il faut donc persister le magasin dans la transaction avant de créer son propriétaire.
+    db.add(store)
+    db.flush()
+    if not store.id:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Impossible de générer l'identifiant de la boutique.")
+
     member = ManageInkStoreMember(
         store_id=store.id, crypt_id=identity["crypt_id"],
         email=identity.get("email", ""), full_name=identity.get("full_name", ""), role="owner"
     )
-    db.add(store)
     db.add(member)
     db.commit()
     db.refresh(store)
