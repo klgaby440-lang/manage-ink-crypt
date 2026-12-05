@@ -1,6 +1,6 @@
 /* ManageInk Offline First — IndexedDB, local lock, backups and offline recovery */
 const MI_OFFLINE_DB = "manageink-offline";
-const MI_OFFLINE_DB_VERSION = 1;
+const MI_OFFLINE_DB_VERSION = 2;
 let miOfflineDbPromise = null;
 let miOfflineSaveTimer = null;
 let miOfflineCurrent = false;
@@ -16,6 +16,11 @@ function miOfflineOpenDb() {
       const db = request.result;
       if (!db.objectStoreNames.contains("contexts")) db.createObjectStore("contexts", { keyPath: "key" });
       if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      let outbox;
+      if (!db.objectStoreNames.contains("outbox")) { outbox = db.createObjectStore("outbox", { keyPath: "id" }); }
+      else { outbox = request.transaction.objectStore("outbox"); }
+      if (!outbox.indexNames.contains("byContext")) outbox.createIndex("byContext", "contextKey", { unique: false });
+      if (!outbox.indexNames.contains("byCreatedAt")) outbox.createIndex("byCreatedAt", "createdAt", { unique: false });
       let backups;
       if (!db.objectStoreNames.contains("backups")) {
         backups = db.createObjectStore("backups", { keyPath: "id" });
@@ -63,6 +68,20 @@ async function miOfflineDelete(store, key) {
 }
 async function miOfflineGetBackups(contextKey) {
   return miOfflineRequest("backups", "readonly", objectStore => objectStore.index("byContext").getAll(contextKey));
+}
+
+async function miOfflineOutboxPut(record) {
+  return miOfflinePut("outbox", record);
+}
+async function miOfflineOutboxList(contextKey) {
+  return miOfflineRequest("outbox", "readonly", objectStore => objectStore.index("byContext").getAll(contextKey));
+}
+async function miOfflineOutboxDelete(id) {
+  return miOfflineDelete("outbox", id);
+}
+async function miOfflineOutboxClear(contextKey) {
+  const records = await miOfflineOutboxList(contextKey);
+  for (const record of records || []) await miOfflineOutboxDelete(record.id);
 }
 
 function miOfflineClone(value) {
