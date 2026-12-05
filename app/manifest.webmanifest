@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "ManageInk",
+  "short_name": "ManageInk",
+  "description": "Gestion commerciale hors ligne — CRYPT Enterprise",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#09110d",
+  "theme_color": "#0f3a25",
+  "icons": [
+    {
+      "src": "/app-static/icons/manageink.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
