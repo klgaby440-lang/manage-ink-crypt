@@ -204,10 +204,7 @@ async function miOfflineLoadBackup() {
     const automatic = JSON.parse(LS.getItem(miStorageKey + "::auto_backup") || "null");
     if (automatic?.data) return automatic;
   } catch (_) {}
-  try {
-    const legacy = LS.getItem("smbak");
-    return legacy ? { data: JSON.parse(legacy), createdAt: 0 } : null;
-  } catch (_) { return null; }
+  return null;
 }
 
 window.miActivateLocalStore = async function(workspace, store) {
@@ -258,19 +255,33 @@ window.miActivateLocalStore = async function(workspace, store) {
     await miOfflineSetPin(legacyPin, miStorageKey);
     miHasLocalPin = true;
   }
-  // Conserver aussi une ancienne sauvegarde localStorage avant de la retirer.
+  // Migrer l'ancienne sauvegarde globale une seule fois dans le contexte
+  // actif, puis supprimer la clé globale pour éviter qu'une autre boutique
+  // puisse restaurer accidentellement les données de celle-ci.
   try {
     const legacyBackup = LS.getItem("smbak");
-    if (legacyBackup && !(await miOfflineLoadBackup())) {
+    if (legacyBackup) {
       const oldData = JSON.parse(legacyBackup);
-      if (oldData && oldData.s && oldData.p) {
-        await miOfflinePut("backups", {
+      const existing = await miOfflineGetBackups(miStorageKey).catch(() => []);
+      const currentAuto = LS.getItem(miStorageKey + "::auto_backup");
+      if (oldData && oldData.s && Array.isArray(oldData.p) && !existing.length && !currentAuto) {
+        const legacyRecord = {
           id: miStorageKey + "::legacy", contextKey: miStorageKey,
           createdAt: 1, data: oldData
-        });
+        };
+        try {
+          await miOfflinePut("backups", legacyRecord);
+        } catch (_) {
+          LS.setItem(miStorageKey + "::auto_backup", JSON.stringify({
+            createdAt: 1, data: oldData
+          }));
+        }
+        LS.removeItem("smbak");
       }
     }
-  } catch (_) {}
+  } catch (error) {
+    console.warn("ManageInk legacy backup migration:", error);
+  }
   await miOfflinePersistNow();
   // Une fois la copie dans le contexte IndexedDB/localStorage de secours réussie,
   // on peut seulement alors supprimer l'ancienne clé globale.
