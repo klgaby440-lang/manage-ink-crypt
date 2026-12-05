@@ -208,25 +208,30 @@ window.miActivateLocalStore = async function(workspace, store) {
   miStorageKey = "mi_data_" + (miIdentity?.crypt_id || "local") + "_" + workspace.id + "_" + store.id;
   let record = await miOfflineContextGet(miStorageKey);
   let raw = null;
+  let importedLegacyGlobal = false;
   if (record?.data) {
     D = record.data;
   } else {
     try { raw = LS.getItem(miStorageKey); } catch (_) {}
     // Migration de l'ancien stockage global vers le contexte CRYPT/espace/boutique.
+    // La clé historique n'est retirée qu'après persistance vérifiée dans le nouveau contexte.
     if (!raw) {
       try {
         raw = LS.getItem("sm");
-        if (raw) LS.removeItem("sm");
+        importedLegacyGlobal = !!raw;
       } catch (_) {}
     }
     // Ne jamais réutiliser les données de démonstration initialisées par l'interface
     // lorsqu'il s'agit d'une boutique réellement nouvelle.
     D = null;
     if (raw) {
-      try { D = JSON.parse(raw); }
-      catch (_) { D = null; }
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.s && Array.isArray(parsed.p)) D = parsed;
+      } catch (_) { D = null; }
     }
     if (!D || !D.s) {
+      importedLegacyGlobal = false;
       D = { p: [], sa: [], pu: [], db: [], rh: [], ch: [], ds: [],
         s: { shop: store.name, tel: "", adr: "", cur: store.currency === "CDF" ? "FC" : store.currency, pin: "", lock: 0 } };
     }
@@ -259,6 +264,11 @@ window.miActivateLocalStore = async function(workspace, store) {
     }
   } catch (_) {}
   await miOfflinePersistNow();
+  // Une fois la copie dans le contexte IndexedDB/localStorage de secours réussie,
+  // on peut seulement alors supprimer l'ancienne clé globale.
+  if (importedLegacyGlobal) {
+    try { LS.removeItem("sm"); } catch (_) {}
+  }
   await miOfflineMaybeBackup(false);
 };
 
