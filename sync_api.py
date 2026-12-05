@@ -230,6 +230,11 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
             product_id = str(line.get("productId", ""))
             if not product_id:
                 raise HTTPException(status_code=422, detail="Une ligne de transaction n'a pas d'article.")
+            product = new_products.get(product_id)
+            if product is None:
+                raise HTTPException(status_code=422, detail="Une transaction référence un article absent du catalogue.")
+            if kind == "sale" and product.get("active") is False:
+                raise HTTPException(status_code=409, detail="La vente référence un article archivé.")
             try:
                 quantity, delta = int(line.get("qty")), int(line.get("delta", 0))
             except (TypeError, ValueError):
@@ -244,6 +249,43 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
                 sale_need[product_id] = sale_need.get(product_id, 0) + quantity
             if kind in ("sale", "purchase") and float(line.get("unitPrice") or 0) <= 0:
                 raise HTTPException(status_code=422, detail="Le prix unitaire doit être positif.")
+
+    # Chaque mouvement entrant/sortant doit être relié à une transaction qui
+    # existe dans l'instantané. Cela empêche de modifier le stock sans journal.
+    old_movement_ids = set(old_moves)
+    new_movement_rows = [row for key, row in new_moves.items() if key not in old_movement_ids]
+    movements_by_tx = {}
+    for movement in new_movement_rows:
+        tx_id = str(movement.get("transactionId", ""))
+        movements_by_tx.setdefault(tx_id, []).append(movement)
+    for transaction in new_transactions:
+        if transaction.get("type") not in ("sale", "purchase", "return", "loss", "opening", "adjustment"):
+            continue
+        tx_id = str(transaction.get("id"))
+        expected_lines = transaction.get("lines") or []
+        matched = movements_by_tx.get(tx_id, [])
+        if len(matched) != len(expected_lines):
+            raise HTTPException(status_code=422, detail="Le journal des mouvements ne correspond pas aux lignes de transaction.")
+        for line in expected_lines:
+            match = next((m for m in matched if str(m.get("productId")) == str(line.get("productId"))), None)
+            if not match or int(match.get("delta", 0)) != int(line.get("delta", 0)):
+                raise HTTPException(status_code=422, detail="Un mouvement de stock ne correspond pas à la transaction associée.")
+
+    # Un retour ne peut pas dépasser les quantités déjà vendues de ce produit.
+    sold = {}
+    returned = {}
+    for transaction in new_tx.values():
+        kind = transaction.get("type")
+        for line in transaction.get("lines") or []:
+            pid = str(line.get("productId"))
+            qty = int(line.get("qty", 0) or 0)
+            if kind == "sale":
+                sold[pid] = sold.get(pid, 0) + qty
+            elif kind == "return":
+                returned[pid] = returned.get(pid, 0) + qty
+    for pid, qty in returned.items():
+        if qty > sold.get(pid, 0):
+            raise HTTPException(status_code=409, detail=f"Quantité retournée supérieure aux ventes enregistrées pour l'article {pid}.")
 
     for product_id in set(old_products) | set(new_products):
         old_qty = int(old_products.get(product_id, {}).get("q", 0) or 0)
@@ -338,6 +380,15 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             checksum = _checksum(raw)
             if db.bind.dialect.name == "postgresql":
                 db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": data.store_id})
+            # Recheck l'identifiant après le verrou : deux tentatives parallèles
+            # du même événement retournent le même accusé sans créer de révision.
+            existing = db.query(ManageInkSyncEvent).filter_by(
+                store_id=data.store_id, event_id=operation.operation_id
+            ).first()
+            if existing:
+                db.rollback()
+                results.append({"operation_id": operation.operation_id, "status": "duplicate", "revision": existing.revision})
+                continue
             state = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).with_for_update().first()
             new_transactions = []
             if state is None:
