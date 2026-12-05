@@ -1,5 +1,7 @@
 import os
 import hashlib
+import base64
+import gzip
 import json
 import re
 import secrets
@@ -724,6 +726,24 @@ def llink_business_assistant(query: str, db: Session = Depends(get_db)):
 
 APP_DIR = Path(__file__).resolve().parent / "app"
 FRONTEND_PATH = APP_DIR / "index.html"
+
+# Moteur commercial étape 3 : le fichier source est compressé dans le dépôt pour
+# faciliter son transport, puis servi comme JavaScript classique au navigateur.
+@app.get("/app-static/business.js", include_in_schema=False)
+def business_engine():
+    source_path = APP_DIR / "business.js.gz.b64"
+    if not source_path.is_file():
+        raise HTTPException(status_code=503, detail="Moteur commercial indisponible.")
+    try:
+        encoded = source_path.read_text(encoding="ascii").strip()
+        source = gzip.decompress(base64.b64decode(encoded, validate=True))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Impossible de charger le moteur commercial.") from exc
+    return Response(
+        content=source,
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"}
+    )
 
 # Ressources PWA (manifest, script Offline First et icônes).
 app.mount("/app-static", StaticFiles(directory=str(APP_DIR)), name="manageink-static")
