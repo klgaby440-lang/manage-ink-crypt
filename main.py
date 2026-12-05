@@ -612,6 +612,9 @@ def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_id
     return {"message": "Invitation acceptée."}
 
 
+# Synchronisation hors ligne et contrôles des quotas multi-appareils.
+import sync_api  # noqa: F401 (enregistre les routes et modèles avant create_all)
+
 # --- GESTION DU STOCK ---
 
 @app.get("/api/stock", response_model=List[ProductResponse])
