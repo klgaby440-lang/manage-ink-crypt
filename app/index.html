@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ManageInk | CRYPT Enterprise</title>
 <script>try{document.documentElement.dataset.theme=localStorage.smt==="light"?"light":"dark"}catch(e){}
-/* ---- CRYPT Enterprise identity gate ---- */
+/* ---- CRYPT Enterprise identity + multi-workspace gate ---- */
 const MI_API = "";
-let miIdentity = null;
+let miIdentity = null, miSession = null, miActiveWorkspace = null, miActiveStore = null;
+function miEscape(value){return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function miPanel(title, subtitle, fields, actionLabel, action, switchText, switchAction) {
   const host = document.getElementById("mi-auth");
   host.innerHTML = '<div class="mi-panel"><div class="lg"><i style="background:var(--sb);color:#2bde73">M</i><div><b>ManageInk</b><small>Identité CRYPT</small></div></div><h2>'+title+'</h2><p>'+subtitle+'</p><form id="mi-form">'+fields+'<div class="mi-error" id="mi-error"></div><button class="b pr w" type="submit">'+actionLabel+'</button></form><button class="b w" type="button" id="mi-switch">'+switchText+'</button></div>';
@@ -24,27 +25,75 @@ function miRegisterView(){
   miPanel("Créer un compte CRYPT","Votre mot de passe est transmis uniquement au serveur CRYPT.",'<label>Nom complet</label><input name="full_name" required minlength="2"><label>Adresse e-mail</label><input name="email" type="email" required><label>Téléphone international</label><input name="phone" placeholder="+243..." required><label>Mot de passe (10 caractères minimum)</label><input name="password" type="password" minlength="10" required><label>Pays</label><input name="country" value="RDC" required><label>Devise</label><select name="preferred_currency"><option value="CDF">CDF</option><option value="USD">USD</option></select>','Créer mon compte',async f=>{await miCall("/api/identity/register",Object.fromEntries(f.entries()));miVerifyView(f.get("email"))},"J'ai déjà un compte",miLoginView);
 }
 function miVerifyView(email){
-  miPanel("Vérifier l'adresse e-mail","Saisissez le code envoyé par CRYPT à "+email+'.','<input type="hidden" name="email" value="'+email.replace(/"/g,'&quot;')+'"><label>Code à 6 chiffres</label><input name="code" inputmode="numeric" minlength="6" maxlength="6" required>','Vérifier',async f=>{await miCall("/api/identity/verify-email",{email:f.get("email"),code:f.get("code")});miLoginView()},"Retour à la connexion",miLoginView);
+  miPanel("Vérifier l'adresse e-mail","Saisissez le code fourni par CRYPT pour "+email+'.','<input type="hidden" name="email" value="'+miEscape(email)+'"><label>Code de vérification</label><input name="code" inputmode="numeric" minlength="4" maxlength="6" required>','Vérifier',async f=>{await miCall("/api/identity/verify-email",{email:f.get("email"),code:f.get("code")});miLoginView()},"Retour à la connexion",miLoginView);
 }
-function miStoreView(identity){
-  miPanel("Créer votre boutique","Votre compte CRYPT est prêt. Configurez votre premier espace commercial.",'<label>Nom de la boutique</label><input name="name" required minlength="2"><label>Téléphone</label><input name="phone" value="'+(identity.phone||"")+'"><label>Adresse</label><input name="address"><label>Devise</label><select name="currency"><option value="CDF">CDF</option><option value="USD">USD</option></select>','Créer ma boutique',async f=>{await miCall("/api/stores",Object.fromEntries(f.entries()));location.reload()},"Se déconnecter",miLogout);
+function miHub(title, subtitle, body){
+  const host=document.getElementById("mi-auth");
+  host.innerHTML='<div class="mi-hub"><div class="mi-panel mi-panel-wide"><div class="lg"><i style="background:var(--sb);color:#2bde73">M</i><div><b>ManageInk</b><small>Espaces de travail</small></div></div><h2>'+title+'</h2><p>'+subtitle+'</p>'+body+'<div class="mi-error" id="mi-hub-error"></div><button class="b w" id="mi-hub-logout" type="button">Se déconnecter</button></div></div>';
+  host.classList.add("on");
+  document.getElementById("mi-hub-logout").onclick=miLogout;
 }
+function miWorkspaceListView(){
+  const workspaces=miSession?.workspaces||[];
+  const cards=workspaces.map(w=>'<div class="mi-context-card"><div><b>'+miEscape(w.name)+'</b><small>'+w.stores.length+' boutique(s) associée(s)</small></div><button class="b pr" data-mi-open-workspace="'+miEscape(w.id)+'">Ouvrir</button></div>').join('');
+  miHub("Vos espaces de travail","Créez plusieurs espaces pour organiser vos activités. Chaque espace peut contenir une ou plusieurs boutiques.",'<div class="mi-context-list">'+(cards||'<div class="mi-empty">Aucun espace pour le moment. Créez votre premier espace pour commencer.</div>')+'</div><form id="mi-create-workspace" class="mi-inline-form"><label>Nom du nouvel espace</label><input name="name" required minlength="2" maxlength="100" placeholder="Ex. Magasin principal, Activité secondaire"><button class="b pr" type="submit">Créer un espace</button></form>');
+  document.querySelectorAll("[data-mi-open-workspace]").forEach(b=>b.onclick=()=>miWorkspaceView(b.dataset.miOpenWorkspace));
+  document.getElementById("mi-create-workspace").onsubmit=async e=>{
+    e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
+    try{const result=await miCall("/api/workspaces",{name:new FormData(e.currentTarget).get("name")});await miRefreshSession();miWorkspaceView(result.workspace.id)}
+    catch(err){document.getElementById("mi-hub-error").textContent=err.message}
+    finally{b.disabled=false}
+  };
+}
+function miWorkspaceView(workspaceId){
+  const workspace=(miSession?.workspaces||[]).find(w=>w.id===workspaceId);
+  if(!workspace){miWorkspaceListView();return}
+  miActiveWorkspace=workspace;
+  const cards=workspace.stores.map(s=>'<div class="mi-context-card mi-store-card"><div><b>'+miEscape(s.name)+'</b><small>'+miEscape(s.id)+'</small><small>'+miEscape(s.currency)+' · '+miEscape(s.role==="admin"||s.role==="owner"?"Administrateur":s.role==="manager_stock"?"Gestionnaire de stock":"Caissier")+'</small></div><button class="b pr" data-mi-open-store="'+miEscape(s.id)+'">Ouvrir</button></div>').join('');
+  miHub(miEscape(workspace.name),"Dans cet espace, créez une boutique ou rattachez une boutique existante avec son identifiant.",'<button class="b" id="mi-back-workspaces" type="button">← Tous les espaces</button><div class="mi-context-list">'+(cards||'<div class="mi-empty">Aucune boutique dans cet espace. Vous pouvez en créer une ou rejoindre une boutique existante.</div>')+'</div><div class="mi-two-forms"><form id="mi-create-store" class="mi-form-card"><h3>Créer une boutique</h3><label>Nom de la boutique</label><input name="name" required minlength="2"><label>Téléphone</label><input name="phone" value="'+miEscape(miIdentity?.phone||"")+'"><label>Adresse</label><input name="address"><label>Devise</label><select name="currency"><option value="CDF">CDF</option><option value="USD">USD</option></select><button class="b pr w" type="submit">Créer la boutique</button></form><form id="mi-join-store" class="mi-form-card"><h3>Rejoindre une boutique</h3><p class="mi-hint">Saisissez l'identifiant communiqué par l'administrateur de la boutique. L'accès initial est limité au rôle caissier.</p><label>Identifiant de la boutique</label><input name="store_id" required minlength="8" placeholder="Identifiant de boutique"><button class="b pr w" type="submit">Rejoindre cette boutique</button></form></div>');
+  document.getElementById("mi-back-workspaces").onclick=miWorkspaceListView;
+  document.querySelectorAll("[data-mi-open-store]").forEach(b=>b.onclick=()=>{const store=workspace.stores.find(s=>s.id===b.dataset.miOpenStore);if(store)miEnterStore(workspace,store)});
+  document.getElementById("mi-create-store").onsubmit=async e=>{
+    e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
+    try{const payload=Object.fromEntries(new FormData(e.currentTarget).entries());const result=await miCall("/api/workspaces/"+encodeURIComponent(workspace.id)+"/stores",payload);await miRefreshSession();const fresh=miSession.workspaces.find(w=>w.id===workspace.id);const store=fresh?.stores.find(s=>s.id===result.store.id);if(store)miEnterStore(fresh,store)}
+    catch(err){document.getElementById("mi-hub-error").textContent=err.message}
+    finally{b.disabled=false}
+  };
+  document.getElementById("mi-join-store").onsubmit=async e=>{
+    e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
+    try{const storeId=new FormData(e.currentTarget).get("store_id").trim();const result=await miCall("/api/workspaces/"+encodeURIComponent(workspace.id)+"/join",{store_id:storeId});await miRefreshSession();const fresh=miSession.workspaces.find(w=>w.id===workspace.id);const store=fresh?.stores.find(s=>s.id===result.store.id);if(store)miEnterStore(fresh,store)}
+    catch(err){document.getElementById("mi-hub-error").textContent=err.message}
+    finally{b.disabled=false}
+  };
+}
+async function miRefreshSession(){miSession=await miCall("/api/identity/session",null,"GET");miIdentity=miSession.account;return miSession}
 async function miAfterLogin(){
-  const data=await miCall("/api/identity/session",null,"GET");
-  miIdentity=data.account;
-  if(!data.stores||!data.stores.length){miStoreView(data.account);return}
+  await miRefreshSession();
+  let last=null;try{last=JSON.parse(localStorage.getItem("mi_last_context")||"null")}catch(e){}
+  if(last){
+    const w=miSession.workspaces.find(x=>x.id===last.workspace_id);
+    const s=w?.stores.find(x=>x.id===last.store_id);
+    if(w&&s){miEnterStore(w,s);return}
+  }
+  miWorkspaceListView();
+}
+function miEnterStore(workspace,store){
+  miActiveWorkspace=workspace;miActiveStore=store;
+  try{localStorage.setItem("mi_last_context",JSON.stringify({workspace_id:workspace.id,store_id:store.id}))}catch(e){}
+  if(typeof miActivateLocalStore==="function")miActivateLocalStore(workspace,store);
+  window.MANAGEINK_IDENTITY=miIdentity;window.MANAGEINK_WORKSPACES=miSession.workspaces;
+  window.MANAGEINK_ACTIVE_WORKSPACE=workspace;window.MANAGEINK_ACTIVE_STORE=store;
   document.getElementById("mi-auth").classList.remove("on");
   document.getElementById("app").style.display="";
-  window.MANAGEINK_IDENTITY=data.account;
-  window.MANAGEINK_STORES=data.stores;
+  home=1;sec="inv";tab=0;sel=null;draw();
 }
-async function miLogout(){await miCall("/api/identity/logout",{});miLoginView()}
+function miBackToWorkspace(){if(typeof save==="function")save();document.getElementById("app").style.display="none";miWorkspaceView(miActiveWorkspace?.id)}
+async function miLogout(){await miCall("/api/identity/logout",{});miIdentity=null;miSession=null;miActiveWorkspace=null;miActiveStore=null;miLoginView()}
 async function miInit(){
   document.getElementById("app").style.display="none";
   try{await miAfterLogin()}catch(e){miLoginView()}
 }
-document.addEventListener("DOMContentLoaded",miInit);
-</script>
+document.addEventListener("DOMContentLoaded",miInit);</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Figtree:wght@400;500;600;700&display=swap"><style>
 *{box-sizing:border-box;margin:0}
 :root{--bg:#eef4f0;--cd:#fff;--bd:#d6e3da;--sl:#e3eee7;--fg:#10261a;--mu:#5b7366;--iv:#138a47;--it:#fff;--ok:#138a47;--bad:#d9402f;--wn:#b87800;--sb:#0f3a25;--ft:'Bricolage Grotesque',system-ui,sans-serif;color-scheme:light}
