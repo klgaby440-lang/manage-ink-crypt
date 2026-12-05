@@ -5,6 +5,7 @@
   var activeContext = "";
   var syncReady = false;
   var busy = false;
+  var pushAgain = false;
   var suppressQueue = false;
   var originalPersist = null;
 
@@ -233,6 +234,10 @@
             await queueSnapshot(prepared.snapshot, prepared.state);
           }
           await writeState(prepared.state);
+          if (navigator.onLine && !prepared.state.conflict) {
+            if (busy) pushAgain = true;
+            else await miSyncPush();
+          }
         } catch (queueError) {
           setStatus("Données locales sauvegardées · mise en file à réessayer : " + (queueError.message || "erreur de stockage"));
           console.warn("ManageInk outbox enqueue:", queueError);
@@ -482,6 +487,15 @@
     } finally {
       busy = false;
       renderStatus();
+      if (pushAgain && navigator.onLine) {
+        pushAgain = false;
+        setTimeout(async function () {
+          var latestState = await readState().catch(function () { return null; });
+          if (latestState && !latestState.conflict && (await listOutbox()).length) {
+            miSyncPush();
+          }
+        }, 0);
+      }
     }
   }
 
