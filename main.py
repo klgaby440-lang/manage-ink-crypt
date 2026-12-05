@@ -12,6 +12,7 @@ from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from threading import Thread
 from pydantic import BaseModel, Field
@@ -721,7 +722,22 @@ def llink_business_assistant(query: str, db: Session = Depends(get_db)):
     
     return {"response": "Llink IA : Analyse commerciale effectuée. Toutes les métriques système sont stables."}
 
-FRONTEND_PATH = Path(__file__).resolve().parent / "app" / "index.html"
+APP_DIR = Path(__file__).resolve().parent / "app"
+FRONTEND_PATH = APP_DIR / "index.html"
+
+# Ressources PWA (manifest, script Offline First et icônes).
+app.mount("/app-static", StaticFiles(directory=str(APP_DIR)), name="manageink-static")
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    sw_path = APP_DIR / "sw.js"
+    if not sw_path.is_file():
+        raise HTTPException(status_code=503, detail="Service Worker indisponible.")
+    return FileResponse(
+        sw_path,
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"}
+    )
 
 @app.get("/", include_in_schema=False)
 def root():
