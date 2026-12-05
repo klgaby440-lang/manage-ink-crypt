@@ -444,7 +444,8 @@ def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_id
     db.commit()
     return {"message": "Invitation acceptée."}
 
-\n# --- GESTION DU STOCK ---
+
+# --- GESTION DU STOCK ---
 
 @app.get("/api/stock", response_model=List[ProductResponse])
 def get_stock(db: Session = Depends(get_db)):
