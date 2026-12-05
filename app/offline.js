@@ -84,17 +84,21 @@ async function miOfflineMetaPut(key, value) {
   try {
     await miOfflinePut("meta", { key, value });
   } catch (error) {
-    try { LS.setItem("mi_meta_" + key, JSON.stringify(value)); } catch (_) {}
+    try { LS.setItem("mi_meta_" + key, JSON.stringify(value)); }
+    catch (fallbackError) {
+      throw new Error("Impossible d'enregistrer les paramètres locaux : " + (fallbackError?.message || error?.message || "stockage indisponible"));
+    }
   }
 }
 async function miOfflineContextGet(key) {
-  try { return await miOfflineGet("contexts", key); }
-  catch (error) {
-    try {
-      const raw = LS.getItem(key);
-      return raw ? { key, data: JSON.parse(raw), updatedAt: Date.now() } : null;
-    } catch (_) { return null; }
-  }
+  try {
+    const stored = await miOfflineGet("contexts", key);
+    if (stored) return stored;
+  } catch (_) {}
+  try {
+    const raw = LS.getItem(key);
+    return raw ? { key, data: JSON.parse(raw), updatedAt: Date.now() } : null;
+  } catch (_) { return null; }
 }
 
 async function miOfflineSetPin(pin, contextKey = miStorageKey) {
@@ -146,7 +150,11 @@ async function miOfflinePersistNow() {
   try {
     await miOfflinePut("contexts", record);
   } catch (error) {
-    try { LS.setItem(miStorageKey, JSON.stringify(record.data)); } catch (_) {}
+    try {
+      LS.setItem(miStorageKey, JSON.stringify(record.data));
+    } catch (fallbackError) {
+      throw new Error("IndexedDB et le stockage de secours sont indisponibles : " + (fallbackError?.message || error?.message || "espace local insuffisant"));
+    }
   }
   await miOfflineMaybeBackup(false);
 }
@@ -450,111 +458,257 @@ window.showLock = function() {
   };
 };
 
-const miOriginalSettingsView = V.set0;
 V.set0 = function() {
-  return miOriginalSettingsView()
-    .replace('Code PIN</label>', 'Code PIN local (4 à 8 chiffres)</label>')
-    .replace(/<input id="s_pin" type="password" inputmode="numeric" maxlength="8" value="[^"]*" placeholder="4 chiffres">/,
-      '<input id="s_pin" type="password" inputmode="numeric" minlength="4" maxlength="8" placeholder="' +
-      (miHasLocalPin ? "Code enregistré — laisser vide pour le conserver" : "Choisir 4 à 8 chiffres") + '">')
-    .replace('<div class="sn">Sauvegarde et données</div>',
-      '<div class="sn">Mode hors ligne</div><div class="cd"><div class="rw"><span class="mut">Stockage principal</span><b>IndexedDB</b></div><div class="rw"><span class="mut">Code PIN local</span><b>' +
-      (miHasLocalPin ? "Configuré" : "Non configuré") + '</b></div><div class="rw"><span class="mut">Réseau</span><b>' +
-      (navigator.onLine ? "Connecté" : "Hors ligne") + '</b></div></div><div class="sn">Sauvegarde et données</div>');
+  const s = D.s || {};
+  const storeId = window.MANAGEINK_ACTIVE_STORE?.id || "";
+  const workspaceName = miActiveWorkspace?.name || "Espace de travail";
+  const pinLabel = miHasLocalPin ? "PIN configuré — laisser vide pour le conserver" : "Choisir un PIN de 4 à 8 chiffres";
+  const network = navigator.onLine ? "Connecté" : "Hors ligne";
+  return `
+    <h2>Paramètres</h2>
+    <p class="mut" style="margin:4px 0 16px">Ces réglages sont enregistrés sur cet appareil pour la boutique active.</p>
+    <div class="sn">Informations de la boutique</div>
+    <div class="cd" style="display:grid;gap:10px">
+      <label>Nom de la boutique<input id="mi-setting-shop" value="${miEscape(s.shop || "")}" autocomplete="organization" style="display:block;width:100%;margin-top:5px"></label>
+      <label>Numéro de téléphone<input id="mi-setting-phone" value="${miEscape(s.tel || "")}" inputmode="tel" style="display:block;width:100%;margin-top:5px"></label>
+      <label>Adresse physique<input id="mi-setting-address" value="${miEscape(s.adr || "")}" style="display:block;width:100%;margin-top:5px"></label>
+      <label>Devise principale<input id="mi-setting-currency" value="${miEscape(s.cur || "FC")}" maxlength="8" style="display:block;width:100%;margin-top:5px"></label>
+      <div><small class="mut">Identifiant de la boutique</small><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code style="overflow-wrap:anywhere">${miEscape(storeId || "Indisponible")}</code><button class="b" type="button" onclick="copyStoreId()">Copier</button></div></div>
+      <div><small class="mut">Espace de travail</small><b style="display:block;margin-top:4px">${miEscape(workspaceName)}</b></div>
+    </div>
+
+    <div class="sn">Sécurité locale</div>
+    <div class="cd" style="display:grid;gap:10px">
+      <label>Code PIN local<input id="mi-setting-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" placeholder="${pinLabel}" style="display:block;width:100%;margin-top:5px"></label>
+      <label style="display:flex;align-items:center;gap:9px"><input id="mi-setting-lock" type="checkbox" style="width:auto" ${s.lock ? "checked" : ""}> Verrouiller la boutique lorsqu'on quitte l'application</label>
+      <div class="mut" style="font-size:12px">État du PIN : <b>${miHasLocalPin ? "Configuré" : "Non configuré"}</b></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="b" type="button" onclick="miSettingsRemovePin()" ${miHasLocalPin ? "" : "disabled"}>Retirer le PIN</button></div>
+    </div>
+
+    <div class="sn">Stockage et sauvegardes locales</div>
+    <div class="cd" style="display:grid;gap:8px">
+      <div class="rw"><span class="mut">Stockage principal</span><b>IndexedDB</b></div>
+      <div class="rw"><span class="mut">Connexion</span><b>${network}</b></div>
+      <div class="rw"><span class="mut">Synchronisation serveur</span><b>À configurer à l'étape 4</b></div>
+      <div class="rw"><span class="mut">Sauvegarde automatique</span><b>Une fois par jour</b></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="b" type="button" onclick="miSettingsMakeBackup()">Créer une sauvegarde maintenant</button>
+        <button class="b" type="button" onclick="miSettingsRestore()">Restaurer la dernière sauvegarde</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="b pr" type="button" onclick="miSettingsExport()">Exporter JSON</button>
+        <button class="b" type="button" onclick="miSettingsCsv()">Exporter CSV</button>
+        <button class="b" type="button" onclick="document.getElementById('mi-settings-import-file').click()">Importer JSON</button>
+        <input id="mi-settings-import-file" type="file" accept=".json,application/json" hidden onchange="miSettingsImport(this)">
+      </div>
+    </div>
+
+    <div class="sn">Apparence</div>
+    <div class="cd">
+      <div class="rw"><span>Thème de l'interface</span><div class="rg"><label><input type="radio" name="mi-theme" ${document.documentElement.dataset.theme === "light" ? "checked" : ""} onchange="miSettingsTheme('light')"> Clair</label><label><input type="radio" name="mi-theme" ${document.documentElement.dataset.theme === "dark" ? "checked" : ""} onchange="miSettingsTheme('dark')"> Sombre</label></div></div>
+      <div class="rw"><span class="mut">Version</span><b>1.9.2</b></div>
+    </div>
+
+    <div class="sn">Enregistrer</div>
+    <div class="cd" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="b pr" type="button" onclick="miSettingsSave()">Enregistrer les paramètres</button>
+      <button class="b bad" type="button" onclick="miSettingsClearCurrentStore()">Effacer les données locales de cette boutique</button>
+    </div>
+    <div id="mi-settings-message" role="status" aria-live="polite" class="mut" style="padding:8px 2px"></div>
+  `;
 };
 
-window.sets = async function() {
-  ["shop", "tel", "adr", "cur"].forEach(key => {
-    const input = document.getElementById("s_" + key);
-    if (input && input.value.trim()) D.s[key] = input.value.trim();
-  });
-  const pin = (document.getElementById("s_pin")?.value || "").trim();
-  if (pin) {
-    try { await miOfflineSetPin(pin); }
-    catch (error) { return toast(error.message); }
+function miSettingsMessage(message, isError = false) {
+  const host = document.getElementById("mi-settings-message");
+  if (host) {
+    host.textContent = message;
+    host.style.color = isError ? "var(--bad)" : "var(--ok)";
   }
-  D.s.pin = "";
-  const selected = document.querySelector('[name=lk]:checked');
-  D.s.lock = selected ? Number(selected.value) : 0;
-  if (D.s.lock && !miHasLocalPin) {
-    D.s.lock = 0;
+  if (typeof toast === "function") toast(message);
+}
+
+window.miSettingsSave = async function() {
+  const shop = (document.getElementById("mi-setting-shop")?.value || "").trim();
+  const phone = (document.getElementById("mi-setting-phone")?.value || "").trim();
+  const address = (document.getElementById("mi-setting-address")?.value || "").trim();
+  const currency = (document.getElementById("mi-setting-currency")?.value || "").trim();
+  const pin = (document.getElementById("mi-setting-pin")?.value || "").trim();
+  const lock = !!document.getElementById("mi-setting-lock")?.checked;
+
+  if (shop.length < 2) return miSettingsMessage("Le nom de la boutique doit contenir au moins 2 caractères.", true);
+  if (!currency || currency.length > 8) return miSettingsMessage("Saisissez une devise valide.", true);
+  if (pin && !/^\d{4,8}$/.test(pin)) return miSettingsMessage("Le PIN doit contenir uniquement 4 à 8 chiffres.", true);
+
+  try {
+    if (pin) await miOfflineSetPin(pin, miStorageKey);
+    if (lock && !miHasLocalPin) return miSettingsMessage("Configurez d'abord un PIN local pour activer le verrouillage.", true);
+
+    D.s = D.s || {};
+    D.s.shop = shop;
+    D.s.tel = phone;
+    D.s.adr = address;
+    D.s.cur = currency;
+    D.s.pin = "";
+    D.s.lock = lock ? 1 : 0;
+
+    await miOfflinePersistNow();
+    await miOfflineMaybeBackup(true);
     draw();
-    return toast("Configurez un code PIN local pour activer le verrouillage.");
+    miSettingsMessage("Paramètres enregistrés sur cet appareil.");
+  } catch (error) {
+    console.error("ManageInk settings save:", error);
+    miSettingsMessage("Échec de l'enregistrement : " + (error?.message || "erreur de stockage local"), true);
   }
-  await miOfflinePersistNow();
-  await miOfflineMaybeBackup(true);
-  draw();
-  toast("Paramètres et données locales enregistrés");
 };
 
-window.rest = async function() {
-  const backup = await miOfflineLoadBackup();
-  if (!backup?.data) return toast("Aucune sauvegarde locale disponible.");
-  if (!confirm("Restaurer la sauvegarde locale du " + new Date(backup.createdAt || Date.now()).toLocaleString("fr-FR") + " ?")) return;
-  D = miOfflineClone(backup.data);
-  D.s = D.s || {};
-  D.s.pin = "";
-  await miOfflinePersistNow();
-  draw();
-  toast("Sauvegarde locale restaurée");
+window.miSettingsRemovePin = async function() {
+  if (!miHasLocalPin) return miSettingsMessage("Aucun PIN local n'est configuré.", true);
+  if (!confirm("Retirer le PIN local de cette boutique ?")) return;
+  try {
+    await miOfflineDelete("meta", miOfflinePinKey(miStorageKey));
+    try { LS.removeItem("mi_meta_" + miOfflinePinKey(miStorageKey)); } catch (_) {}
+    miHasLocalPin = false;
+    D.s.lock = 0;
+    D.s.pin = "";
+    await miOfflinePersistNow();
+    draw();
+    miSettingsMessage("PIN local retiré.");
+  } catch (error) {
+    miSettingsMessage("Impossible de retirer le PIN : " + (error?.message || "erreur locale"), true);
+  }
 };
 
-window.bkp = function() {
-  const payload = {
-    format: "manageink-local-backup-v2",
-    createdAt: new Date().toISOString(),
-    workspace: miActiveWorkspace,
-    store: miActiveStore,
-    data: D
-  };
-  const anchor = document.createElement("a");
-  anchor.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
-  anchor.download = "manageink_" + (miActiveStore?.name || "sauvegarde").replace(/[^a-z0-9_-]/gi, "_") + "_" + now()[0] + ".json";
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+window.miSettingsMakeBackup = async function() {
+  try {
+    await miOfflinePersistNow();
+    await miOfflineMaybeBackup(true);
+    miSettingsMessage("Sauvegarde locale créée.");
+  } catch (error) {
+    miSettingsMessage("Échec de la sauvegarde : " + (error?.message || "erreur locale"), true);
+  }
 };
 
-window.impf = function(input) {
-  const file = input.files?.[0];
+window.miSettingsRestore = async function() {
+  try {
+    const backup = await miOfflineLoadBackup();
+    if (!backup?.data) return miSettingsMessage("Aucune sauvegarde locale n'est disponible.", true);
+    const date = backup.createdAt ? new Date(backup.createdAt).toLocaleString("fr-FR") : "ancienne sauvegarde";
+    if (!confirm("Restaurer la sauvegarde du " + date + " ? Les données actuelles de cette boutique seront remplacées.")) return;
+    const restored = miOfflineClone(backup.data);
+    if (!restored || !Array.isArray(restored.p) || !restored.s) throw new Error("Le fichier de sauvegarde ne contient pas de données ManageInk valides.");
+    D = restored;
+    D.s.pin = "";
+    await miOfflinePersistNow();
+    draw();
+    miSettingsMessage("Sauvegarde restaurée.");
+  } catch (error) {
+    miSettingsMessage("Échec de la restauration : " + (error?.message || "erreur locale"), true);
+  }
+};
+
+window.miSettingsExport = function() {
+  try {
+    const payload = {
+      format: "manageink-local-backup-v2",
+      createdAt: new Date().toISOString(),
+      identity: miIdentity ? { crypt_id: miIdentity.crypt_id, email: miIdentity.email } : null,
+      workspace: miActiveWorkspace,
+      store: miActiveStore,
+      data: D
+    };
+    const anchor = document.createElement("a");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+    anchor.href = url;
+    anchor.download = "manageink_" + (miActiveStore?.name || "sauvegarde").replace(/[^a-z0-9_-]/gi, "_") + "_" + now()[0] + ".json";
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    miSettingsMessage("Export JSON préparé.");
+  } catch (error) {
+    miSettingsMessage("Échec de l'export : " + (error?.message || "erreur locale"), true);
+  }
+};
+
+window.miSettingsCsv = function() {
+  try {
+    if (typeof csv !== "function") throw new Error("Export CSV indisponible.");
+    csv();
+    miSettingsMessage("Export CSV préparé.");
+  } catch (error) {
+    miSettingsMessage(error?.message || "Export CSV impossible.", true);
+  }
+};
+
+window.miSettingsImport = function(input) {
+  const file = input?.files?.[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = async () => {
     try {
-      const parsed = JSON.parse(reader.result);
-      const imported = parsed.format === "manageink-local-backup-v2" ? parsed.data : parsed;
-      if (!imported || !Array.isArray(imported.p) || !imported.s) throw new Error("Fichier de sauvegarde invalide.");
-      D = imported;
-      D.s = D.s || {};
-      const legacyPin = String(D.s.pin || "");
-      D.s.pin = "";
-      if (legacyPin && /^\d{4,8}$/.test(legacyPin) && !miHasLocalPin) await miOfflineSetPin(legacyPin);
+      const parsed = JSON.parse(String(reader.result || ""));
+      const imported = parsed?.format === "manageink-local-backup-v2" ? parsed.data : parsed;
+      if (!imported || !Array.isArray(imported.p) || !imported.s) throw new Error("Le fichier ne contient pas une sauvegarde ManageInk valide.");
+      if (!confirm("Importer cette sauvegarde dans la boutique active ? Les données actuelles seront remplacées.")) return;
+      const safeData = miOfflineClone(imported);
+      const importedPin = String(safeData.s.pin || "");
+      safeData.s.pin = "";
+      if (importedPin && /^\d{4,8}$/.test(importedPin) && !miHasLocalPin) await miOfflineSetPin(importedPin, miStorageKey);
+      D = safeData;
       await miOfflinePersistNow();
       draw();
-      toast("Sauvegarde importée dans cette boutique");
+      miSettingsMessage("Sauvegarde importée.");
     } catch (error) {
-      toast(error.message || "Fichier invalide");
+      miSettingsMessage("Import impossible : " + (error?.message || "fichier invalide"), true);
     } finally {
       input.value = "";
     }
   };
+  reader.onerror = () => {
+    miSettingsMessage("Impossible de lire ce fichier.", true);
+    input.value = "";
+  };
   reader.readAsText(file);
 };
 
-window.rst = async function() {
-  if (!confirm("Effacer les données locales de cette boutique et ses sauvegardes sur cet appareil ? Cette action ne supprime pas les données des autres espaces.")) return;
-  if (miOfflineSaveTimer) clearTimeout(miOfflineSaveTimer);
+window.miSettingsTheme = function(theme) {
+  if (!["dark", "light"].includes(theme)) return;
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("smt", theme); } catch (_) {}
+  draw();
+};
+
+window.miSettingsClearCurrentStore = async function() {
+  if (!confirm("Effacer les données et les sauvegardes locales de cette boutique sur cet appareil ? Les autres boutiques ne seront pas touchées.")) return;
   try {
+    if (miOfflineSaveTimer) {
+      clearTimeout(miOfflineSaveTimer);
+      miOfflineSaveTimer = null;
+    }
     await miOfflineDelete("contexts", miStorageKey);
     const backups = await miOfflineGetBackups(miStorageKey);
     for (const backup of backups) await miOfflineDelete("backups", backup.id);
     await miOfflineDelete("meta", miOfflinePinKey(miStorageKey));
-    try { LS.removeItem(miStorageKey); } catch (_) {}
+    try {
+      LS.removeItem(miStorageKey);
+      LS.removeItem("mi_meta_" + miOfflinePinKey(miStorageKey));
+      LS.removeItem(miStorageKey + "::auto_backup");
+    } catch (_) {}
     miHasLocalPin = false;
-    location.reload();
+    D = { p: [], sa: [], pu: [], db: [], rh: [], ch: [], ds: [],
+      s: { shop: miActiveStore?.name || "", tel: "", adr: "", cur: "FC", pin: "", lock: 0 } };
+    await miOfflinePersistNow();
+    draw();
+    miSettingsMessage("Données locales de cette boutique effacées.");
   } catch (error) {
-    toast("Impossible d'effacer le stockage local : " + error.message);
+    miSettingsMessage("Impossible d'effacer les données : " + (error?.message || "erreur locale"), true);
   }
 };
+
+// Alias historiques : le reste de l'interface peut continuer à appeler ces noms.
+window.sets = window.miSettingsSave;
+window.rest = window.miSettingsRestore;
+window.bkp = window.miSettingsExport;
+window.impf = window.miSettingsImport;
+window.rst = window.miSettingsClearCurrentStore;
 
 function miUpdateNetworkStatus() {
   const host = document.getElementById("mi-network-status");
