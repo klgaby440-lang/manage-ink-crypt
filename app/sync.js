@@ -535,7 +535,7 @@
       state.initialized = true;
       state.lastSyncedHash = await digest(conflict.remoteSnapshot);
       state.lastQueuedHash = state.lastSyncedHash;
-      state.seenTransactionIds = transactionIds(conflict.remoteSnapshot);
+      state.seenTransactionIds = transactionIds(merged);
       state.conflict = null;
       await writeState(state);
       await refreshDeviceLeases(state).catch(function () {});
@@ -659,7 +659,7 @@
 
   var originalSet0 = V.set0;
   V.set0 = function () {
-    return originalSet0() +
+    var html = originalSet0() +
       '<div class="sn">Synchronisation serveur</div>' +
       '<div class="cd" style="display:grid;gap:10px">' +
       '<p class="mut">Les changements sont d’abord enregistrés localement dans une outbox persistante. Une opération n’en est retirée qu’après accusé de réception du serveur.</p>' +
@@ -676,6 +676,8 @@
       '<p class="mut">Attribue une quantité précise à cette caisse avant son passage hors ligne. Une unité attribuée ici n’est pas attribuable à une autre caisse.</p>' +
       '<div id="mi-sync-lease-fields"></div>' +
       '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Réserver les quantités saisies</button></div>';
+    setTimeout(renderStatus, 0);
+    return html
   };
 
   var originalEnterStore = window.miEnterStore;
