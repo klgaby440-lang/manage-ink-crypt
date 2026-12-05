@@ -86,6 +86,43 @@ class SaleItem(Base):
     sale = relationship("Sale", back_populates="items")
     product = relationship("Product")
 
+
+# --- Identité CRYPT et gestion des boutiques ---
+class ManageInkStore(Base):
+    __tablename__ = "manageink_stores"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_crypt_id = Column(String(68), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    phone = Column(String(32), nullable=True)
+    address = Column(String(240), nullable=True)
+    currency = Column(String(3), nullable=False, default="CDF")
+    is_active = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class ManageInkStoreMember(Base):
+    __tablename__ = "manageink_store_members"
+    __table_args__ = (UniqueConstraint("store_id", "crypt_id", name="uq_manageink_store_crypt_member"),)
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    crypt_id = Column(String(68), nullable=False, index=True)
+    email = Column(String(320), nullable=False)
+    full_name = Column(String(120), nullable=False)
+    role = Column(String(32), nullable=False, default="cashier")
+    status = Column(String(20), nullable=False, default="active")
+    joined_at = Column(DateTime, default=datetime.utcnow)
+
+class ManageInkInvitation(Base):
+    __tablename__ = "manageink_invitations"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String(320), nullable=False, index=True)
+    role = Column(String(32), nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    accepted_at = Column(DateTime, nullable=True)
+    created_by_crypt_id = Column(String(68), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 # Initialisation des tables PostgreSQL
 def initialize_database():
     try:
