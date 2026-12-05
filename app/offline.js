@@ -549,11 +549,11 @@ function miUpdateNetworkStatus() {
   const host = document.getElementById("mi-network-status");
   if (!host) return;
   const offline = !navigator.onLine;
-  const localOnly = miOfflineCurrent;
+  const localOnly = !!miActiveStore;
   host.textContent = offline
     ? "Hors ligne · données conservées sur cet appareil"
-    : (localOnly ? "Mode local · synchronisation serveur à configurer" : "En ligne");
-  host.dataset.state = (offline || localOnly) ? "offline" : "online";
+    : (localOnly ? "Données locales · synchronisation serveur prévue à l'étape 4" : "En ligne");
+  host.dataset.state = offline ? "offline" : (localOnly ? "local" : "online");
   host.hidden = !offline && !localOnly;
 }
 window.addEventListener("online", miUpdateNetworkStatus);
