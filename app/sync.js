@@ -38,6 +38,22 @@
       (data.db && data.db.length) || (data.ch && data.ch.length)
     ));
   }
+  function serverSnapshot(value) {
+    var snapshot = clone(value);
+    if (snapshot && snapshot.s && typeof snapshot.s === "object") {
+      delete snapshot.s.pin;
+      delete snapshot.s.lock;
+    }
+    return snapshot;
+  }
+  function preserveLocalDeviceSettings(snapshot) {
+    var incoming = clone(snapshot);
+    var localSettings = D && D.s ? D.s : {};
+    if (!incoming.s || typeof incoming.s !== "object") incoming.s = {};
+    if (Object.prototype.hasOwnProperty.call(localSettings, "pin")) incoming.s.pin = localSettings.pin;
+    if (Object.prototype.hasOwnProperty.call(localSettings, "lock")) incoming.s.lock = localSettings.lock;
+    return incoming;
+  }
   function canonical(value) {
     if (Array.isArray(value)) return value.map(canonical);
     if (value && typeof value === "object") {
@@ -48,7 +64,7 @@
     return value;
   }
   async function digest(value) {
-    var bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
+    var bytes = new TextEncoder().encode(JSON.stringify(canonical(serverSnapshot(value))));
     var sum = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(sum)).map(function (x) {
       return x.toString(16).padStart(2, "0");
@@ -127,7 +143,8 @@
     return result;
   }
   async function queueSnapshot(snapshot, state, forcedType) {
-    var snapshotHash = await digest(snapshot);
+    var outgoingSnapshot = serverSnapshot(snapshot);
+    var snapshotHash = await digest(outgoingSnapshot);
     if (snapshotHash === state.lastQueuedHash) return null;
     var pending = await listOutbox();
     var type = forcedType || (!state.initialized && state.serverRevision === 0 && pending.length === 0 ? "bootstrap" : "snapshot");
@@ -142,7 +159,7 @@
       contextKey: ctxKey(),
       operationType: type,
       baseRevision: Number(state.serverRevision || 0) + pending.length,
-      snapshot: clone(snapshot),
+      snapshot: outgoingSnapshot,
       hash: snapshotHash,
       createdAt: now(),
       attempts: 0
@@ -234,7 +251,7 @@
   async function persistRemoteSnapshot(snapshot) {
     suppressQueue = true;
     try {
-      D = clone(snapshot);
+      D = preserveLocalDeviceSettings(snapshot);
       if (typeof originalPersist === "function") await originalPersist();
       if (typeof draw === "function") draw();
     } finally {
@@ -535,7 +552,7 @@
       state.initialized = true;
       state.lastSyncedHash = await digest(conflict.remoteSnapshot);
       state.lastQueuedHash = state.lastSyncedHash;
-      state.seenTransactionIds = transactionIds(merged);
+      state.seenTransactionIds = transactionIds(conflict.remoteSnapshot);
       state.conflict = null;
       await writeState(state);
       await refreshDeviceLeases(state).catch(function () {});
@@ -560,7 +577,7 @@
       state.initialized = true;
       state.lastSyncedHash = await digest(conflict.remoteSnapshot);
       state.lastQueuedHash = state.lastSyncedHash;
-      state.seenTransactionIds = transactionIds(conflict.remoteSnapshot);
+      state.seenTransactionIds = transactionIds(merged);
       state.conflict = null;
       await writeState(state);
       // En fusion, on conserve les quotas déjà débités localement et on n'en
