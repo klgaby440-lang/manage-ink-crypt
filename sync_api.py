@@ -314,6 +314,17 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
     for product_id in set(old_products) | set(new_products):
         old_qty = int(old_products.get(product_id, {}).get("q", 0) or 0)
         new_qty = int(new_products.get(product_id, {}).get("q", 0) or 0)
+        if product_id not in old_products:
+            # La création d'un article par l'administrateur peut définir son
+            # stock initial. Les variations ultérieures, elles, exigent un
+            # mouvement et une transaction journalisés.
+            if not _is_admin(member):
+                raise HTTPException(status_code=403, detail="Seul l'administrateur peut créer un article.")
+            if expected_delta.get(product_id, 0) != 0:
+                raise HTTPException(status_code=409, detail="Crée l'article et son stock initial avant d'enregistrer une vente ou un mouvement.")
+            if new_qty < 0:
+                raise HTTPException(status_code=409, detail="Le stock initial ne peut pas être négatif.")
+            continue
         if new_qty - old_qty != expected_delta.get(product_id, 0):
             raise HTTPException(status_code=409, detail=f"Conflit de stock pour l'article {product_id} : le stock ne correspond pas aux mouvements.")
         if new_qty < 0:
