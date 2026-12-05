@@ -349,7 +349,7 @@ const SEC={inv:['Inventaire','box',['Stock','Nouveau produit','Reçu']],tools:['
 let D;try{D=JSON.parse(LS.sm)}catch(e){}
 D=D||{p:[{id:1,n:'Hydrolique',q:50,t:10,a:11500,v:13800},{id:2,n:'Peinture Rouge',q:21,t:8,a:6900,v:11500},{id:3,n:'Huile Moteur',q:12,t:8,a:12000,v:15000}],sa:[{n:'Peinture Rouge',q:2,t:5000,h:'10:58:38',d:'2026-08-19'}],pu:[{n:'Peinture Rouge',q:20,t:25000,h:'11:00:20',d:'2026-08-19'}],db:[{n:'Paul',m:5000,tel:'0856952304',d:'2026-08-21'}],s:{shop:'Jumpy',tel:'0858152305',adr:'AV. Tangahuzi',cur:'FC',pin:'',lock:0}};
 function miActivateLocalStore(workspace,store){
-  const key="mi_data_"+workspace.id+"_"+store.id;
+  const key="mi_data_"+(miIdentity?.crypt_id||"local")+"_"+workspace.id+"_"+store.id;
   let raw=null;
   try{raw=LS[key]||null;if(!raw&&LS.sm){raw=LS.sm;LS[key]=raw;delete LS.sm}}catch(e){}
   if(raw){try{D=JSON.parse(raw)}catch(e){raw=null}}
