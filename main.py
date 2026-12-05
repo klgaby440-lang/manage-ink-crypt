@@ -255,7 +255,196 @@ def login(user: UserLogin, db: Session = Depends(get_db)):
         "role": db_user.role
     }
 
-# --- GESTION DU STOCK ---
+
+# --- Authentification centralisée CRYPT ---
+CRYPT_API_URL = os.getenv("CRYPT_API_URL", "https://crypt-entreprise.onrender.com").rstrip("/")
+CRYPT_COOKIE_NAME = "crypt_session"
+MANAGEINK_COOKIE_NAME = "manageink_session"
+
+class CryptRegister(BaseModel):
+    full_name: str
+    email: str
+    phone: str
+    password: str
+    country: str = "RDC"
+    preferred_currency: str = "CDF"
+
+class CryptLogin(BaseModel):
+    identifier: str
+    password: str
+
+class CryptVerify(BaseModel):
+    email: str
+    code: str
+
+class StoreCreate(BaseModel):
+    name: str
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    currency: str = "CDF"
+
+class StoreInvite(BaseModel):
+    email: str
+    role: str = "cashier"
+
+def crypt_request(path: str, payload: dict = None, token: str = None):
+    if not CRYPT_API_URL.startswith("https://"):
+        raise HTTPException(status_code=503, detail="CRYPT_API_URL doit utiliser HTTPS.")
+    body = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Cookie"] = f"{CRYPT_COOKIE_NAME}={token}"
+    req = urllib.request.Request(
+        CRYPT_API_URL + path, data=body, headers=headers,
+        method="POST" if body is not None else "GET"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=18) as response:
+            raw = response.read()
+            response_headers = response.headers
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode()).get("detail", "Demande refusée par CRYPT.")
+        except Exception:
+            detail = "Réponse invalide du serveur CRYPT."
+        raise HTTPException(status_code=exc.code, detail=detail) from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Serveur CRYPT momentanément inaccessible.") from None
+    try:
+        return json.loads(raw.decode() or "{}"), response_headers
+    except Exception:
+        raise HTTPException(status_code=502, detail="Réponse illisible du serveur CRYPT.") from None
+
+def current_crypt_identity(request: Request):
+    token = request.cookies.get(MANAGEINK_COOKIE_NAME, "")
+    if not token:
+        raise HTTPException(status_code=401, detail="Connexion CRYPT requise.")
+    data, _ = crypt_request("/api/v1/me", token=token)
+    account = data.get("account")
+    if not isinstance(account, dict) or not account.get("crypt_id"):
+        raise HTTPException(status_code=502, detail="Identité CRYPT invalide.")
+    return account
+
+@app.post("/api/identity/register", status_code=201)
+def crypt_register(data: CryptRegister):
+    result, _ = crypt_request("/api/v1/auth/register", data.model_dump())
+    return result
+
+@app.post("/api/identity/verify-email")
+def crypt_verify(data: CryptVerify):
+    result, _ = crypt_request("/api/v1/auth/verify-email", data.model_dump())
+    return result
+
+@app.post("/api/identity/login")
+def crypt_login(data: CryptLogin, response: Response):
+    result, headers = crypt_request("/api/v1/auth/login", data.model_dump())
+    cookies = SimpleCookie()
+    cookies.load(headers.get("Set-Cookie", ""))
+    morsel = cookies.get(CRYPT_COOKIE_NAME)
+    if not morsel:
+        raise HTTPException(status_code=502, detail="CRYPT n'a pas fourni de session.")
+    response.set_cookie(
+        MANAGEINK_COOKIE_NAME, morsel.value, max_age=86400,
+        httponly=True, secure=True, samesite="lax", path="/"
+    )
+    return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
+
+@app.post("/api/identity/logout")
+def crypt_logout(response: Response):
+    response.delete_cookie(MANAGEINK_COOKIE_NAME, path="/", httponly=True, secure=True, samesite="lax")
+    return {"ok": True}
+
+@app.get("/api/identity/session")
+def crypt_session(identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    rows = db.query(ManageInkStoreMember, ManageInkStore).join(
+        ManageInkStore, ManageInkStore.id == ManageInkStoreMember.store_id
+    ).filter(
+        ManageInkStoreMember.crypt_id == identity["crypt_id"],
+        ManageInkStoreMember.status == "active",
+        ManageInkStore.is_active == 1
+    ).all()
+    return {"account": identity, "stores": [
+        {"id": store.id, "name": store.name, "currency": store.currency, "role": member.role}
+        for member, store in rows
+    ]}
+
+@app.post("/api/stores", status_code=201)
+def create_manageink_store(data: StoreCreate, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    currency = data.currency.strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise HTTPException(status_code=422, detail="Code devise invalide.")
+    owned = db.query(ManageInkStoreMember).filter(
+        ManageInkStoreMember.crypt_id == identity["crypt_id"],
+        ManageInkStoreMember.role == "owner",
+        ManageInkStoreMember.status == "active"
+    ).first()
+    if owned:
+        raise HTTPException(status_code=409, detail="Ce compte possède déjà une boutique ManageInk.")
+    store = ManageInkStore(
+        owner_crypt_id=identity["crypt_id"], name=data.name.strip(),
+        phone=(data.phone or "").strip(), address=(data.address or "").strip(), currency=currency
+    )
+    member = ManageInkStoreMember(
+        store_id=store.id, crypt_id=identity["crypt_id"],
+        email=identity.get("email", ""), full_name=identity.get("full_name", ""), role="owner"
+    )
+    db.add(store)
+    db.add(member)
+    db.commit()
+    db.refresh(store)
+    return {"store": {"id": store.id, "name": store.name, "currency": store.currency, "role": "owner"}}
+
+@app.get("/api/stores/{store_id}/members")
+def manageink_members(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not member or member.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Accès réservé au propriétaire ou à un administrateur.")
+    rows = db.query(ManageInkStoreMember).filter_by(store_id=store_id, status="active").all()
+    return {"members": [{"crypt_id": x.crypt_id, "email": x.email, "full_name": x.full_name, "role": x.role} for x in rows]}
+
+@app.post("/api/stores/{store_id}/invites", status_code=201)
+def manageink_invite(store_id: str, data: StoreInvite, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not member or member.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Accès réservé au propriétaire ou à un administrateur.")
+    if data.role not in ("admin", "manager_stock", "cashier"):
+        raise HTTPException(status_code=422, detail="Rôle invalide.")
+    code = secrets.token_urlsafe(32)
+    invitation = ManageInkInvitation(
+        store_id=store_id, email=data.email.strip().lower(), role=data.role,
+        token_hash=hashlib.sha256(code.encode()).hexdigest(),
+        expires_at=datetime.utcnow() + timedelta(days=7),
+        created_by_crypt_id=identity["crypt_id"]
+    )
+    db.add(invitation)
+    db.commit()
+    return {"code": code, "email": invitation.email, "role": invitation.role, "expires_at": invitation.expires_at.isoformat()}
+
+@app.post("/api/invitations/accept")
+def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    token_hash = hashlib.sha256(code.encode()).hexdigest()
+    invitation = db.query(ManageInkInvitation).filter_by(token_hash=token_hash, accepted_at=None).first()
+    if not invitation:
+        raise HTTPException(status_code=404, detail="Invitation introuvable ou déjà utilisée.")
+    if invitation.expires_at < datetime.utcnow():
+        raise HTTPException(status_code=410, detail="Invitation expirée.")
+    if invitation.email != identity.get("email", "").lower():
+        raise HTTPException(status_code=403, detail="Connectez-vous avec l'adresse invitée.")
+    db.add(ManageInkStoreMember(
+        store_id=invitation.store_id, crypt_id=identity["crypt_id"],
+        email=identity["email"], full_name=identity["full_name"], role=invitation.role
+    ))
+    invitation.accepted_at = datetime.utcnow()
+    db.commit()
+    return {"message": "Invitation acceptée."}
+
+\n# --- GESTION DU STOCK ---
 
 @app.get("/api/stock", response_model=List[ProductResponse])
 def get_stock(db: Session = Depends(get_db)):
