@@ -325,7 +325,15 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
 
 def _daily_backup(db, store_id, revision, raw, checksum, actor):
     day = datetime.utcnow().date().isoformat()
-    if not db.query(ManageInkSyncBackup).filter_by(store_id=store_id, backup_date=day).first():
+    existing = db.query(ManageInkSyncBackup).filter_by(store_id=store_id, backup_date=day).first()
+    if existing:
+        # La sauvegarde quotidienne conserve le dernier état validé de la journée.
+        existing.revision = revision
+        existing.payload_json = raw
+        existing.checksum = checksum
+        existing.created_by_crypt_id = actor
+        existing.created_at = datetime.utcnow()
+    else:
         db.add(ManageInkSyncBackup(
             store_id=store_id, revision=revision, backup_date=day,
             payload_json=raw, checksum=checksum, created_by_crypt_id=actor
