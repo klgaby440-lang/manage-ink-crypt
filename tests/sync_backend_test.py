@@ -1,0 +1,245 @@
+import os
+import uuid
+from datetime import datetime, timezone
+
+os.environ["DATABASE_URL"] = "sqlite://"
+
+import main
+import sync_api
+from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
+
+engine = main.engine
+main.Base.metadata.create_all(bind=engine)
+Session = sessionmaker(bind=engine)
+db = Session()
+
+store_id = str(uuid.uuid4())
+admin_id = "INK_SYNC_ADMIN"
+cashier_id = "INK_SYNC_CASHIER"
+admin_device = str(uuid.uuid4())
+cashier_device = str(uuid.uuid4())
+
+store = main.ManageInkStore(
+    id=store_id,
+    owner_crypt_id=admin_id,
+    name="Test boutique",
+    currency="CDF",
+    is_active=1,
+)
+db.add(store)
+db.flush()
+admin_member = main.ManageInkStoreMember(
+    store_id=store_id,
+    crypt_id=admin_id,
+    email="admin@example.test",
+    full_name="Administrateur test",
+    role="admin",
+    status="active",
+)
+cashier_member = main.ManageInkStoreMember(
+    store_id=store_id,
+    crypt_id=cashier_id,
+    email="cashier@example.test",
+    full_name="Caissier test",
+    role="cashier",
+    status="active",
+)
+db.add_all([admin_member, cashier_member])
+db.commit()
+
+admin_identity = {"crypt_id": admin_id, "email": "admin@example.test"}
+cashier_identity = {"crypt_id": cashier_id, "email": "cashier@example.test"}
+
+sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=admin_device, device_name="Caisse admin"
+), admin_identity, db)
+sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=cashier_device, device_name="Caisse 2"
+), cashier_identity, db)
+
+base_snapshot = {
+    "s": {"shop": "Test boutique", "cur": "FC"},
+    "p": [{
+        "id": 1, "n": "Peinture", "q": 10, "t": 2,
+        "a": 10, "v": 15, "active": True, "barcode": ""
+    }],
+    "transactions": [], "movements": [], "sa": [], "pu": [],
+    "db": [], "ch": [], "rh": [], "ds": [],
+    "priceHistory": [], "returns": [], "losses": []
+}
+
+bootstrap_id = str(uuid.uuid4())
+bootstrap = sync_api.SyncPushRequest(
+    store_id=store_id,
+    device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=bootstrap_id,
+        base_revision=0,
+        operation_type="bootstrap",
+        snapshot=base_snapshot
+    )]
+)
+first = sync_api.sync_push(bootstrap, admin_identity, db)
+assert first["results"][0]["status"] == "accepted", first
+assert first["revision"] == 1
+replay = sync_api.sync_push(bootstrap, admin_identity, db)
+assert replay["results"][0]["status"] == "duplicate", replay
+assert db.query(sync_api.ManageInkSyncEvent).filter_by(store_id=store_id).count() == 1
+
+# The first checkout reserves six of ten units. A second device cannot reserve
+# more than the four units remaining, even though both devices are online now.
+request_id = str(uuid.uuid4())
+allocation = sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+    store_id=store_id, device_id=admin_device, request_id=request_id,
+    items=[sync_api.SyncLeaseItem(product_id="1", quantity=6)]
+), admin_identity, db)
+assert allocation["leases"][0]["allocated_qty"] == 6
+allocation_replay = sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+    store_id=store_id, device_id=admin_device, request_id=request_id,
+    items=[sync_api.SyncLeaseItem(product_id="1", quantity=6)]
+), admin_identity, db)
+assert allocation_replay["idempotent_replay"] is True
+
+try:
+    sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+        store_id=store_id, device_id=cashier_device,
+        request_id=str(uuid.uuid4()),
+        items=[sync_api.SyncLeaseItem(product_id="1", quantity=5)]
+    ), cashier_identity, db)
+    raise AssertionError("The second checkout was allowed to reserve oversold stock.")
+except HTTPException as exc:
+    assert exc.status_code == 409
+
+timestamp = datetime.now(timezone.utc).isoformat()
+sale_id = str(uuid.uuid4())
+movement_id = str(uuid.uuid4())
+sale_line = {
+    "productId": 1, "productName": "Peinture", "qty": 2,
+    "unitPrice": 14, "costUnit": 10, "total": 28,
+    "delta": -2, "stockBefore": 10, "stockAfter": 8
+}
+movement = {
+    "id": movement_id, "transactionId": sale_id,
+    "productId": 1, "productName": "Peinture", "qty": 2,
+    "delta": -2, "unitPrice": 14, "total": 28,
+    "stockBefore": 10, "stockAfter": 8,
+    "date": timestamp[:10], "time": "10:00:00", "at": timestamp
+}
+sale_snapshot = {
+    **base_snapshot,
+    "p": [{**base_snapshot["p"][0], "q": 8}],
+    "transactions": [{
+        "id": sale_id, "type": "sale", "lines": [sale_line],
+        "total": 28, "date": timestamp[:10], "time": "10:00:00", "at": timestamp
+    }],
+    "movements": [movement],
+    "sa": [{
+        "id": str(uuid.uuid4()), "transactionId": sale_id, "productId": 1,
+        "n": "Peinture", "q": 2, "unitPrice": 14, "costUnit": 10,
+        "costTotal": 20, "t": 28, "d": timestamp[:10], "h": "10:00:00"
+    }]
+}
+sale_operation_id = str(uuid.uuid4())
+sale_request = sync_api.SyncPushRequest(
+    store_id=store_id, device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=sale_operation_id, base_revision=1,
+        operation_type="snapshot", snapshot=sale_snapshot
+    )]
+)
+sale_ack = sync_api.sync_push(sale_request, admin_identity, db)
+assert sale_ack["results"][0]["status"] == "accepted", sale_ack
+assert sale_ack["revision"] == 2
+lease = db.query(sync_api.ManageInkStockLease).filter_by(
+    store_id=store_id, device_id=admin_device, product_id="1"
+).one()
+assert lease.remaining_qty == 4
+
+# Retrying the same sale after a lost network response returns the same receipt.
+sale_replay = sync_api.sync_push(sale_request, admin_identity, db)
+assert sale_replay["results"][0]["status"] == "duplicate", sale_replay
+assert sale_replay["revision"] == 2
+
+# A cashier may not add stock through a purchase transaction.
+purchase_id = str(uuid.uuid4())
+purchase_movement_id = str(uuid.uuid4())
+purchase_line = {
+    "productId": 1, "productName": "Peinture", "qty": 1,
+    "unitPrice": 12, "costUnit": 10, "total": 12,
+    "delta": 1, "stockBefore": 8, "stockAfter": 9
+}
+purchase_snapshot = {
+    **sale_snapshot,
+    "p": [{**sale_snapshot["p"][0], "q": 9}],
+    "transactions": sale_snapshot["transactions"] + [{
+        "id": purchase_id, "type": "purchase", "lines": [purchase_line],
+        "total": 12, "date": timestamp[:10], "time": "10:05:00", "at": timestamp
+    }],
+    "movements": sale_snapshot["movements"] + [{
+        **movement, "id": purchase_movement_id, "transactionId": purchase_id,
+        "qty": 1, "delta": 1, "unitPrice": 12, "total": 12,
+        "stockBefore": 8, "stockAfter": 9
+    }],
+    "pu": [{
+        "id": str(uuid.uuid4()), "transactionId": purchase_id, "productId": 1,
+        "n": "Peinture", "q": 1, "unitPrice": 12, "t": 12,
+        "d": timestamp[:10], "h": "10:05:00"
+    }]
+}
+cashier_purchase = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=cashier_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_type="snapshot", snapshot=purchase_snapshot
+    )]
+), cashier_identity, db)
+assert cashier_purchase["results"][0]["status"] == "rejected", cashier_purchase
+assert cashier_purchase["revision"] == 2
+
+# A stale checkout must receive a revision conflict, not overwrite revision 2.
+stale = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=cashier_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=1,
+        operation_type="snapshot", snapshot=sale_snapshot
+    )]
+), cashier_identity, db)
+assert stale["results"][0]["status"] == "conflict", stale
+assert stale["revision"] == 2
+
+# Returns cannot exceed the product quantity sold in the synchronized history.
+return_id = str(uuid.uuid4())
+return_line = {
+    "productId": 1, "productName": "Peinture", "qty": 3,
+    "unitPrice": 10, "costUnit": 10, "total": 30,
+    "delta": 3, "stockBefore": 8, "stockAfter": 11
+}
+return_snapshot = {
+    **sale_snapshot,
+    "p": [{**sale_snapshot["p"][0], "q": 11}],
+    "transactions": sale_snapshot["transactions"] + [{
+        "id": return_id, "type": "return", "lines": [return_line],
+        "total": 30, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
+    }],
+    "movements": sale_snapshot["movements"] + [{
+        **movement, "id": str(uuid.uuid4()), "transactionId": return_id,
+        "qty": 3, "delta": 3, "unitPrice": 10, "total": 30,
+        "stockBefore": 8, "stockAfter": 11
+    }]
+}
+oversized_return = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_type="snapshot", snapshot=return_snapshot
+    )]
+), admin_identity, db)
+assert oversized_return["results"][0]["status"] == "conflict", oversized_return
+assert oversized_return["revision"] == 2
+
+# A durable daily server backup was created with the accepted bootstrap and sale.
+assert db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).count() == 1
+
+print("ManageInk sync backend tests: OK")
+db.close()
