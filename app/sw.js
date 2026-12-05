@@ -1,4 +1,4 @@
-const CACHE_NAME = "manageink-shell-v1";
+const CACHE_NAME = "manageink-shell-v2";
 const APP_SHELL = [
   "/",
   "/app-static/manifest.webmanifest",
@@ -52,12 +52,36 @@ self.addEventListener("fetch", event => {
   if (url.pathname.startsWith("/app-static/")) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
+
+      // Les scripts et le manifeste sont vérifiés sur le réseau en priorité :
+      // une ancienne version de l'interface ne doit pas rester bloquée dans le cache.
+      const mustRefresh = url.pathname.endsWith("/offline.js") ||
+        url.pathname.endsWith("/manifest.webmanifest");
+
+      if (mustRefresh) {
+        try {
+          const response = await fetch(request, { cache: "no-store" });
+          if (response && response.ok) await cache.put(request, response.clone());
+          return response;
+        } catch (error) {
+          const cached = await cache.match(request);
+          return cached || new Response("Ressource indisponible hors ligne.", {
+            status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" }
+          });
+        }
+      }
+
       const cached = await cache.match(request);
-      const network = fetch(request).then(response => {
-        if (response && response.ok) cache.put(request, response.clone());
+      if (cached) return cached;
+      try {
+        const response = await fetch(request);
+        if (response && response.ok) await cache.put(request, response.clone());
         return response;
-      }).catch(() => null);
-      return cached || await network || new Response("Ressource indisponible hors ligne.", { status: 503 });
+      } catch (error) {
+        return new Response("Ressource indisponible hors ligne.", {
+          status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" }
+        });
+      }
     })());
   }
 });
