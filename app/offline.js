@@ -295,27 +295,32 @@ window.miRefreshSession = async function() {
 };
 
 window.miAfterLogin = async function() {
-  await miRefreshSession();
-  const cached = await miOfflineMetaGet("last_context");
-  if (cached) {
-    const workspace = (miSession.workspaces || []).find(item => item.id === cached.workspace?.id);
-    const store = workspace?.stores?.find(item => item.id === cached.store?.id);
-    if (workspace && store) {
-      await miEnterStore(workspace, store, false);
-      return;
+  try {
+    await miRefreshSession();
+    const cached = await miOfflineMetaGet("last_context");
+    if (cached) {
+      const workspace = (miSession.workspaces || []).find(item => item.id === cached.workspace?.id);
+      const store = workspace?.stores?.find(item => item.id === cached.store?.id);
+      if (workspace && store) {
+        await miEnterStore(workspace, store, false);
+        return;
+      }
     }
-  }
-  let legacy = null;
-  try { legacy = JSON.parse(localStorage.getItem("mi_last_context") || "null"); } catch (_) {}
-  if (legacy) {
-    const workspace = (miSession.workspaces || []).find(item => item.id === legacy.workspace_id);
-    const store = workspace?.stores?.find(item => item.id === legacy.store_id);
-    if (workspace && store) {
-      await miEnterStore(workspace, store, false);
-      return;
+    let legacy = null;
+    try { legacy = JSON.parse(localStorage.getItem("mi_last_context") || "null"); } catch (_) {}
+    if (legacy) {
+      const workspace = (miSession.workspaces || []).find(item => item.id === legacy.workspace_id);
+      const store = workspace?.stores?.find(item => item.id === legacy.store_id);
+      if (workspace && store) {
+        await miEnterStore(workspace, store, false);
+        return;
+      }
     }
+    miWorkspaceListView();
+  } catch (error) {
+    console.info("ManageInk: CRYPT ou API injoignable, tentative de reprise locale.", error);
+    if (!(await miRestoreOfflineSession())) throw error;
   }
-  miWorkspaceListView();
 };
 
 function miShowOfflineGate(cached) {
