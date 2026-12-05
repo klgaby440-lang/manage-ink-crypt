@@ -10,6 +10,25 @@ os.environ["DATABASE_URL"] = "sqlite://"
 import main
 import sync_api
 from fastapi import HTTPException
+
+# Les fonctions commerciales seules ne suffisent pas : les routes HTTP doivent
+# aussi être réellement enregistrées sur l'application FastAPI.
+registered_routes = {
+    (method, route.path)
+    for route in main.app.routes
+    for method in (getattr(route, "methods", None) or set())
+}
+for expected_route in (
+    ("POST", "/api/sync/device"),
+    ("POST", "/api/sync/push"),
+    ("GET", "/api/sync/pull"),
+    ("GET", "/api/sync/leases"),
+    ("POST", "/api/sync/leases/allocate"),
+    ("POST", "/api/sync/leases/release"),
+    ("GET", "/api/sync/backups"),
+    ("GET", "/api/sync/backups/{backup_id}"),
+):
+    assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
 from sqlalchemy.orm import sessionmaker
 
 engine = main.engine
