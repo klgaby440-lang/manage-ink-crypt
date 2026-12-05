@@ -12,18 +12,6 @@
   "theme_color": "#0f3a25",
   "icons": [
     {
-      "src": "/app-static/icons/manageink-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/app-static/icons/manageink-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
       "src": "/app-static/icons/manageink.svg",
       "sizes": "any",
       "type": "image/svg+xml",
