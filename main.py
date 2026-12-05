@@ -5,6 +5,7 @@ from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pathlib import Path
+from threading import Thread
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
@@ -78,15 +79,17 @@ class SaleItem(Base):
     product = relationship("Product")
 
 # Initialisation des tables PostgreSQL
-try:
-    Base.metadata.create_all(bind=engine)
-except Exception as exc:
-    # La base ne doit pas bloquer l'affichage de l'interface web.
-    print(
-        "ManageInk : base PostgreSQL indisponible au démarrage "
-        f"({type(exc).__name__}). L'interface reste accessible.",
-        flush=True
-    )
+def initialize_database():
+    try:
+        Base.metadata.create_all(bind=engine)
+        print("ManageInk : schéma PostgreSQL vérifié.", flush=True)
+    except Exception as exc:
+        # L'initialisation SQL se fait en arrière-plan : elle ne bloque pas l'interface.
+        print(
+            "ManageInk : base PostgreSQL indisponible "
+            f"({type(exc).__name__}). L'interface reste accessible.",
+            flush=True
+        )
 
 # ==========================================
 # 🔒 SCHÉMAS PYDANTIC & DEPENDANCIES
@@ -155,6 +158,16 @@ app = FastAPI(
     description="CRYPT Enterprise Production Engine with PostgreSQL",
     version="3.0.0"
 )
+
+
+@app.on_event("startup")
+def start_database_initialization():
+    Thread(
+        target=initialize_database,
+        name="manageink-db-init",
+        daemon=True
+    ).start()
+
 
 app.add_middleware(
     CORSMiddleware,
