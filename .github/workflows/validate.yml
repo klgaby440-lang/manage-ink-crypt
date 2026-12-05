@@ -24,7 +24,7 @@ jobs:
           import re
           from pathlib import Path
           html = Path("app/index.html").read_text(encoding="utf-8")
-          scripts = re.findall(r'<script(?:\\s[^>]*)?>([\\s\\S]*?)</script>', html, flags=re.I)
+          scripts = re.findall(r'<script(?:\s[^>]*)?>([\s\S]*?)</script>', html, flags=re.I)
           if not scripts:
               raise SystemExit("No script blocks found in app/index.html")
           for index, source in enumerate(scripts):
