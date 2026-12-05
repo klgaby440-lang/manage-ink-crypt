@@ -110,7 +110,7 @@ const api = windowObj.__miTests;
   windowObj.MANAGEINK_ACTIVE_STORE.role = "cashier";
   await assert.rejects(
     api.commit("purchase", [{ productId: 1, qty: 1, unitPrice: 12 }], {}),
-    /réservée à l'administrateur/
+    /réservée à l.administrateur/
   );
   await windowObj.miCreateProduct();
   assert.ok(messages.some(message => message.includes("Action réservée")));
