@@ -38,8 +38,17 @@
       (data.db && data.db.length) || (data.ch && data.ch.length)
     ));
   }
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      var result = {};
+      Object.keys(value).sort().forEach(function (key) { result[key] = canonical(value[key]); });
+      return result;
+    }
+    return value;
+  }
   async function digest(value) {
-    var bytes = new TextEncoder().encode(JSON.stringify(value));
+    var bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
     var sum = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(sum)).map(function (x) {
       return x.toString(16).padStart(2, "0");
@@ -460,10 +469,11 @@
       state = await readState();
       await reconcilePull(state);
       state = await readState();
-      if (state.initialized && !state.conflict) {
+      if (!state.conflict && (state.initialized || (await listOutbox()).length)) {
         syncReady = true;
         if ((await listOutbox()).length) await miSyncPush();
-        else await refreshDeviceLeases(state);
+        state = await readState();
+        if (state.initialized && !(await listOutbox()).length) await refreshDeviceLeases(state);
       } else {
         syncReady = false;
       }
@@ -628,8 +638,8 @@
       '<button class="b" type="button" onclick="miSyncRefreshLeases()">Actualiser mes quotas</button></div>' +
       '<div id="mi-sync-conflict-actions" style="display:none;gap:8px;flex-wrap:wrap">' +
       '<p style="width:100%;color:var(--bad)">Conflit détecté. Les opérations locales ne sont pas supprimées.</p>' +
-      '<button class="b" type="button" onclick="miSyncResolveConflict(\\'merge\\')">Fusionner les historiques</button>' +
-      '<button class="b bad" type="button" onclick="miSyncResolveConflict(\\'remote\\')">Remplacer par le serveur (copie locale conservée)</button></div></div>' +
+      '<button class="b" type="button" onclick="miSyncResolveConflict(&quot;merge&quot;)">Fusionner les historiques</button>' +
+      '<button class="b bad" type="button" onclick="miSyncResolveConflict(&quot;remote&quot;)">Remplacer par le serveur (copie locale conservée)</button></div></div>' +
       '<div class="sn">Réserve de stock de cette caisse</div>' +
       '<div class="cd" style="display:grid;gap:8px">' +
       '<p class="mut">Attribue une quantité précise à cette caisse avant son passage hors ligne. Une unité attribuée ici n’est pas attribuable à une autre caisse.</p>' +
