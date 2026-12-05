@@ -414,8 +414,10 @@
       if (!state.deviceId) throw new Error("Appareil non enregistré.");
       var pending = await listOutbox();
       if (!pending.length) return true;
-      for (var offset = 0; offset < pending.length; offset += 25) {
-        var batch = pending.slice(offset, offset + 25);
+      // Un instantané par requête : limite la taille des paquets et permet
+      // de reprendre exactement à la prochaine opération après une coupure.
+      for (var offset = 0; offset < pending.length; offset += 1) {
+        var batch = pending.slice(offset, offset + 1);
         var result = await request("/api/sync/push", "POST", {
           store_id: storeId(),
           device_id: state.deviceId,
