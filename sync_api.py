@@ -1,0 +1,562 @@
+"""ManageInk sync API: store-scoped revisions, idempotent snapshots and stock leases."""
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta
+from typing import List
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy.orm import Session
+
+from main import app, Base, ManageInkStore, ManageInkStoreMember, current_crypt_identity, get_db
+
+SYNC_MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
+SYNC_BATCH_LIMIT = 25
+SYNC_BACKUP_RETENTION_DAYS = 30
+
+
+class ManageInkSyncState(Base):
+    __tablename__ = "manageink_sync_states"
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), primary_key=True)
+    revision = Column(Integer, nullable=False, default=0)
+    payload_json = Column(Text, nullable=False)
+    checksum = Column(String(64), nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ManageInkSyncDevice(Base):
+    __tablename__ = "manageink_sync_devices"
+    __table_args__ = (UniqueConstraint("store_id", "device_id", name="uq_manageink_sync_device"),)
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(36), nullable=False)
+    crypt_id = Column(String(68), nullable=False, index=True)
+    device_name = Column(String(100), nullable=False, default="Appareil")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class ManageInkSyncEvent(Base):
+    __tablename__ = "manageink_sync_events"
+    __table_args__ = (
+        UniqueConstraint("store_id", "event_id", name="uq_manageink_sync_event_idempotency"),
+        UniqueConstraint("store_id", "revision", name="uq_manageink_sync_event_revision"),
+        Index("ix_manageink_sync_events_cursor", "store_id", "revision"),
+    )
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_id = Column(String(36), nullable=False)
+    device_id = Column(String(36), nullable=False)
+    revision = Column(Integer, nullable=False)
+    base_revision = Column(Integer, nullable=False)
+    event_type = Column(String(24), nullable=False)
+    payload_json = Column(Text, nullable=False)
+    checksum = Column(String(64), nullable=False)
+    actor_crypt_id = Column(String(68), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ManageInkStockLease(Base):
+    __tablename__ = "manageink_stock_leases"
+    __table_args__ = (
+        UniqueConstraint("store_id", "request_id", "product_id", name="uq_manageink_stock_lease_request"),
+        Index("ix_manageink_stock_lease_reserve", "store_id", "product_id", "status"),
+    )
+    id = Column(String(36), primary_key=True)
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(36), nullable=False, index=True)
+    product_id = Column(String(80), nullable=False)
+    request_id = Column(String(36), nullable=False)
+    allocated_qty = Column(Integer, nullable=False)
+    remaining_qty = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default="active")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ManageInkSyncBackup(Base):
+    __tablename__ = "manageink_sync_backups"
+    __table_args__ = (UniqueConstraint("store_id", "backup_date", name="uq_manageink_sync_backup_day"),)
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    revision = Column(Integer, nullable=False)
+    backup_date = Column(String(10), nullable=False)
+    payload_json = Column(Text, nullable=False)
+    checksum = Column(String(64), nullable=False)
+    created_by_crypt_id = Column(String(68), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SyncDeviceRegister(BaseModel):
+    store_id: str
+    device_id: str
+    device_name: str = Field(default="Appareil", min_length=1, max_length=100)
+
+
+class SyncSnapshotOperation(BaseModel):
+    operation_id: str
+    base_revision: int = Field(ge=0)
+    operation_type: str
+    snapshot: dict
+
+
+class SyncPushRequest(BaseModel):
+    store_id: str
+    device_id: str
+    operations: List[SyncSnapshotOperation]
+
+
+class SyncLeaseItem(BaseModel):
+    product_id: str
+    quantity: int = Field(gt=0, le=1_000_000)
+
+
+class SyncLeaseAllocate(BaseModel):
+    store_id: str
+    device_id: str
+    request_id: str
+    items: List[SyncLeaseItem]
+
+
+class SyncLeaseRelease(BaseModel):
+    store_id: str
+    device_id: str
+    lease_ids: List[str]
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _checksum(value):
+    raw = value if isinstance(value, str) else _json(value)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _is_admin(member):
+    return member.role in ("owner", "admin")
+
+
+def _member(db, store_id, identity):
+    store = db.query(ManageInkStore).filter_by(id=store_id, is_active=1).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="Boutique introuvable ou inactive.")
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not member:
+        raise HTTPException(status_code=403, detail="Vous n'êtes pas membre actif de cette boutique.")
+    return store, member
+
+
+def _device(db, store_id, device_id, identity):
+    try:
+        uuid.UUID(device_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant d'appareil invalide.")
+    row = db.query(ManageInkSyncDevice).filter_by(store_id=store_id, device_id=device_id).first()
+    if not row or row.crypt_id != identity["crypt_id"] or row.revoked_at:
+        raise HTTPException(status_code=403, detail="Cet appareil n'est pas enregistré ou a été révoqué.")
+    row.last_seen_at = datetime.utcnow()
+    return row
+
+
+def _snapshot_json(snapshot):
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("p", []), list):
+        raise HTTPException(status_code=422, detail="Instantané local invalide.")
+    for name in ("transactions", "movements", "sa", "pu", "db", "ch", "rh", "ds"):
+        if name in snapshot and not isinstance(snapshot[name], list):
+            raise HTTPException(status_code=422, detail="Collection locale invalide : " + name)
+    raw = _json(snapshot)
+    if len(raw.encode("utf-8")) > SYNC_MAX_SNAPSHOT_BYTES:
+        raise HTTPException(status_code=413, detail="Instantané trop volumineux (limite 2 Mo).")
+    return raw
+
+
+def _by_id(rows):
+    result = {}
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            key = str(row["id"])
+            if key in result and result[key] != row:
+                raise HTTPException(status_code=409, detail="Identifiant dupliqué dans une collection.")
+            result[key] = row
+    return result
+
+
+def _validate_transition(previous, incoming, member, store_id, device_id, db):
+    old_products = {str(p["id"]): p for p in previous.get("p", []) if isinstance(p, dict) and p.get("id") is not None}
+    new_products = {str(p["id"]): p for p in incoming.get("p", []) if isinstance(p, dict) and p.get("id") is not None}
+    if len(new_products) != len(incoming.get("p", [])):
+        raise HTTPException(status_code=422, detail="Chaque article doit posséder un identifiant unique.")
+
+    old_tx = _by_id(previous.get("transactions", []))
+    new_tx = _by_id(incoming.get("transactions", []))
+    old_moves = _by_id(previous.get("movements", []))
+    new_moves = _by_id(incoming.get("movements", []))
+    for key, row in old_tx.items():
+        if new_tx.get(key) != row:
+            raise HTTPException(status_code=409, detail="Une transaction synchronisée a été supprimée ou modifiée.")
+    for key, row in old_moves.items():
+        if new_moves.get(key) != row:
+            raise HTTPException(status_code=409, detail="Un mouvement de stock synchronisé a été supprimé ou modifié.")
+
+    if _is_admin(member):
+        if set(old_products) - set(new_products):
+            raise HTTPException(status_code=409, detail="Un article synchronisé ne peut pas être supprimé ; archivez-le.")
+    else:
+        if set(old_products) - set(new_products) or set(new_products) - set(old_products):
+            raise HTTPException(status_code=403, detail="Seul l'administrateur peut créer ou retirer un article.")
+        protected = ("n", "a", "v", "t", "barcode", "active")
+        for key, old in old_products.items():
+            if any(old.get(field) != new_products[key].get(field) for field in protected):
+                raise HTTPException(status_code=403, detail="La modification du catalogue est réservée à l'administrateur.")
+
+    new_transactions = [row for key, row in new_tx.items() if key not in old_tx]
+    expected_delta, sale_need = {}, {}
+    for transaction in new_transactions:
+        kind = str(transaction.get("type", ""))
+        lines = transaction.get("lines") or []
+        if not isinstance(lines, list):
+            raise HTTPException(status_code=422, detail="Lignes de transaction invalides.")
+        if kind in ("purchase", "return", "loss", "opening", "adjustment") and not _is_admin(member):
+            raise HTTPException(status_code=403, detail="Les achats et ajustements de stock sont réservés à l'administrateur.")
+        if kind not in ("sale", "purchase", "return", "loss", "opening", "adjustment", "receipt", "debt_payment", "debt_issue"):
+            raise HTTPException(status_code=422, detail="Type de transaction inconnu : " + kind)
+        for line in lines:
+            product_id = str(line.get("productId", ""))
+            if not product_id:
+                raise HTTPException(status_code=422, detail="Une ligne de transaction n'a pas d'article.")
+            try:
+                quantity, delta = int(line.get("qty")), int(line.get("delta", 0))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="Quantité ou mouvement invalide.")
+            if quantity <= 0:
+                raise HTTPException(status_code=422, detail="La quantité doit être positive.")
+            expected = {"sale": -quantity, "purchase": quantity, "return": quantity, "loss": -quantity, "opening": quantity}.get(kind)
+            if expected is not None and delta != expected:
+                raise HTTPException(status_code=422, detail="Le mouvement ne correspond pas au type de transaction.")
+            expected_delta[product_id] = expected_delta.get(product_id, 0) + delta
+            if kind == "sale":
+                sale_need[product_id] = sale_need.get(product_id, 0) + quantity
+            if kind in ("sale", "purchase") and float(line.get("unitPrice") or 0) <= 0:
+                raise HTTPException(status_code=422, detail="Le prix unitaire doit être positif.")
+
+    for product_id in set(old_products) | set(new_products):
+        old_qty = int(old_products.get(product_id, {}).get("q", 0) or 0)
+        new_qty = int(new_products.get(product_id, {}).get("q", 0) or 0)
+        if new_qty - old_qty != expected_delta.get(product_id, 0):
+            raise HTTPException(status_code=409, detail=f"Conflit de stock pour l'article {product_id} : le stock ne correspond pas aux mouvements.")
+        if new_qty < 0:
+            raise HTTPException(status_code=409, detail="Le stock ne peut pas devenir négatif.")
+
+    consumption = []
+    for product_id, needed in sale_need.items():
+        rows = db.query(ManageInkStockLease).filter(
+            ManageInkStockLease.store_id == store_id,
+            ManageInkStockLease.device_id == device_id,
+            ManageInkStockLease.product_id == product_id,
+            ManageInkStockLease.status == "active",
+            ManageInkStockLease.remaining_qty > 0
+        ).order_by(ManageInkStockLease.created_at.asc()).with_for_update().all()
+        remaining = needed
+        for row in rows:
+            used = min(remaining, row.remaining_qty)
+            if used:
+                consumption.append((row, used))
+                remaining -= used
+            if not remaining:
+                break
+        if remaining:
+            raise HTTPException(status_code=409, detail=f"Quota hors ligne insuffisant pour l'article {product_id} : {remaining} unité(s) manquante(s).")
+
+    for name in ("sa", "pu", "rh", "ds"):
+        old_rows, new_rows = _by_id(previous.get(name, [])), _by_id(incoming.get(name, []))
+        for key, row in old_rows.items():
+            if new_rows.get(key) != row:
+                raise HTTPException(status_code=409, detail="L'historique " + name + " a été modifié ou supprimé.")
+    return new_transactions, consumption
+
+
+def _daily_backup(db, store_id, revision, raw, checksum, actor):
+    day = datetime.utcnow().date().isoformat()
+    if not db.query(ManageInkSyncBackup).filter_by(store_id=store_id, backup_date=day).first():
+        db.add(ManageInkSyncBackup(
+            store_id=store_id, revision=revision, backup_date=day,
+            payload_json=raw, checksum=checksum, created_by_crypt_id=actor
+        ))
+    cutoff = (datetime.utcnow() - timedelta(days=SYNC_BACKUP_RETENTION_DAYS)).date().isoformat()
+    db.query(ManageInkSyncBackup).filter(
+        ManageInkSyncBackup.store_id == store_id, ManageInkSyncBackup.backup_date < cutoff
+    ).delete(synchronize_session=False)
+
+
+@app.post("/api/sync/device")
+def sync_device(data: SyncDeviceRegister, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, data.store_id, identity)
+    try:
+        uuid.UUID(data.device_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant d'appareil invalide.")
+    row = db.query(ManageInkSyncDevice).filter_by(store_id=data.store_id, device_id=data.device_id).first()
+    if row:
+        if row.crypt_id != identity["crypt_id"] or row.revoked_at:
+            raise HTTPException(status_code=403, detail="Cet appareil est déjà utilisé ou révoqué.")
+        row.device_name, row.last_seen_at = data.device_name.strip() or "Appareil", datetime.utcnow()
+    else:
+        row = ManageInkSyncDevice(store_id=data.store_id, device_id=data.device_id, crypt_id=identity["crypt_id"], device_name=data.device_name.strip() or "Appareil")
+        db.add(row)
+    db.commit()
+    return {"ok": True, "device_id": row.device_id, "role": member.role}
+
+
+@app.post("/api/sync/push")
+def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, data.store_id, identity)
+    device = _device(db, data.store_id, data.device_id, identity)
+    if len(data.operations) > SYNC_BATCH_LIMIT:
+        raise HTTPException(status_code=413, detail=f"Maximum {SYNC_BATCH_LIMIT} opérations par lot.")
+    results = []
+    for operation in data.operations:
+        try:
+            uuid.UUID(operation.operation_id)
+        except (ValueError, TypeError, AttributeError):
+            results.append({"operation_id": operation.operation_id, "status": "rejected", "code": "invalid_id"})
+            break
+        if operation.operation_type not in ("bootstrap", "snapshot"):
+            results.append({"operation_id": operation.operation_id, "status": "rejected", "code": "invalid_type"})
+            break
+        existing = db.query(ManageInkSyncEvent).filter_by(store_id=data.store_id, event_id=operation.operation_id).first()
+        if existing:
+            results.append({"operation_id": operation.operation_id, "status": "duplicate", "revision": existing.revision})
+            continue
+        try:
+            raw = _snapshot_json(operation.snapshot)
+            checksum = _checksum(raw)
+            if db.bind.dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": data.store_id})
+            state = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).with_for_update().first()
+            new_transactions = []
+            if state is None:
+                if operation.operation_type != "bootstrap" or operation.base_revision != 0 or not _is_admin(member):
+                    raise HTTPException(status_code=409, detail="Seul l'administrateur peut initialiser la synchronisation à la révision zéro.")
+                revision = 1
+                state = ManageInkSyncState(store_id=data.store_id, revision=revision, payload_json=raw, checksum=checksum, updated_at=datetime.utcnow())
+                db.add(state)
+            else:
+                if operation.operation_type == "bootstrap":
+                    raise HTTPException(status_code=409, detail="La synchronisation de cette boutique est déjà initialisée.")
+                if operation.base_revision != state.revision:
+                    results.append({"operation_id": operation.operation_id, "status": "conflict", "code": "revision_conflict", "current_revision": state.revision, "message": "Une autre caisse a synchronisé avant cet appareil."})
+                    db.rollback()
+                    break
+                new_transactions, consumption = _validate_transition(
+                    json.loads(state.payload_json), operation.snapshot, member, data.store_id, data.device_id, db
+                )
+                for lease, qty in consumption:
+                    lease.remaining_qty -= qty
+                    lease.updated_at = datetime.utcnow()
+                    if lease.remaining_qty == 0:
+                        lease.status = "consumed"
+                revision = state.revision + 1
+                state.revision, state.payload_json, state.checksum = revision, raw, checksum
+                state.updated_at = datetime.utcnow()
+
+            summary = {
+                "operation_id": operation.operation_id,
+                "operation_type": operation.operation_type,
+                "new_transaction_ids": [str(row.get("id")) for row in new_transactions if row.get("id") is not None],
+                "checksum": checksum
+            }
+            db.add(ManageInkSyncEvent(
+                store_id=data.store_id, event_id=operation.operation_id, device_id=data.device_id,
+                revision=revision, base_revision=operation.base_revision, event_type=operation.operation_type,
+                payload_json=_json(summary), checksum=checksum, actor_crypt_id=identity["crypt_id"]
+            ))
+            db.flush()
+            _daily_backup(db, data.store_id, revision, raw, checksum, identity["crypt_id"])
+            device.last_seen_at = datetime.utcnow()
+            db.commit()
+            results.append({"operation_id": operation.operation_id, "status": "accepted", "revision": revision})
+        except HTTPException as exc:
+            db.rollback()
+            results.append({
+                "operation_id": operation.operation_id,
+                "status": "conflict" if exc.status_code == 409 else "rejected",
+                "code": "conflict" if exc.status_code == 409 else "validation_error",
+                "message": exc.detail
+            })
+            break
+        except Exception as exc:
+            db.rollback()
+            print(f"ManageInk sync push: {type(exc).__name__}", flush=True)
+            results.append({"operation_id": operation.operation_id, "status": "retry", "code": "server_error", "message": "Opération non confirmée. Réessayez sans supprimer l'outbox."})
+            break
+    current = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).first()
+    return {"store_id": data.store_id, "revision": current.revision if current else 0, "results": results}
+
+
+@app.get("/api/sync/pull")
+def sync_pull(store_id: str, device_id: str, cursor: int = 0, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, _member_row = _member(db, store_id, identity)
+    device = _device(db, store_id, device_id, identity)
+    state = db.query(ManageInkSyncState).filter_by(store_id=store_id).first()
+    if not state:
+        db.commit()
+        return {"store_id": store_id, "initialized": False, "revision": 0, "cursor": 0, "snapshot": None, "events": []}
+    events = db.query(ManageInkSyncEvent).filter(
+        ManageInkSyncEvent.store_id == store_id, ManageInkSyncEvent.revision > max(0, cursor)
+    ).order_by(ManageInkSyncEvent.revision.asc()).limit(100).all()
+    device.last_seen_at = datetime.utcnow()
+    db.commit()
+    return {
+        "store_id": store_id, "initialized": True, "revision": state.revision,
+        "cursor": state.revision, "checksum": state.checksum, "snapshot": json.loads(state.payload_json),
+        "events": [{
+            "event_id": event.event_id, "revision": event.revision, "device_id": event.device_id,
+            "type": event.event_type, "checksum": event.checksum,
+            "created_at": event.created_at.isoformat() if event.created_at else None
+        } for event in events]
+    }
+
+
+@app.get("/api/sync/leases")
+def sync_list_leases(store_id: str, device_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, _member_row = _member(db, store_id, identity)
+    _device(db, store_id, device_id, identity)
+    state = db.query(ManageInkSyncState).filter_by(store_id=store_id).first()
+    if not state:
+        return {"initialized": False, "leases": [], "available": []}
+    products = json.loads(state.payload_json).get("p", [])
+    rows = db.query(ManageInkStockLease).filter(
+        ManageInkStockLease.store_id == store_id, ManageInkStockLease.status == "active",
+        ManageInkStockLease.remaining_qty > 0
+    ).all()
+    reserved, own = {}, []
+    for row in rows:
+        key = str(row.product_id)
+        reserved[key] = reserved.get(key, 0) + row.remaining_qty
+        if row.device_id == device_id:
+            own.append(row)
+    available = []
+    for product in products:
+        key = str(product.get("id"))
+        stock = int(product.get("q", 0) or 0)
+        available.append({
+            "product_id": key, "name": product.get("n", ""), "stock_server": stock,
+            "reserved_total": reserved.get(key, 0), "available": max(0, stock - reserved.get(key, 0))
+        })
+    return {
+        "initialized": True, "revision": state.revision,
+        "leases": [{
+            "id": row.id, "product_id": row.product_id, "allocated_qty": row.allocated_qty,
+            "remaining_qty": row.remaining_qty, "status": row.status,
+            "created_at": row.created_at.isoformat() if row.created_at else None
+        } for row in own],
+        "available": available
+    }
+
+
+@app.post("/api/sync/leases/allocate", status_code=201)
+def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, _member_row = _member(db, data.store_id, identity)
+    _device(db, data.store_id, data.device_id, identity)
+    try:
+        uuid.UUID(data.request_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant de demande de quota invalide.")
+    if not data.items or len(data.items) > 100:
+        raise HTTPException(status_code=422, detail="Demandez entre 1 et 100 quotas d'article.")
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": data.store_id})
+    state = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).with_for_update().first()
+    if not state:
+        raise HTTPException(status_code=409, detail="L'administrateur doit d'abord initialiser la synchronisation.")
+    products = {str(p.get("id")): p for p in json.loads(state.payload_json).get("p", []) if isinstance(p, dict)}
+    requested = {}
+    for item in data.items:
+        key = str(item.product_id)
+        requested[key] = requested.get(key, 0) + item.quantity
+    existing = db.query(ManageInkStockLease).filter_by(store_id=data.store_id, request_id=data.request_id).all()
+    if existing:
+        if any(row.device_id != data.device_id for row in existing):
+            raise HTTPException(status_code=409, detail="Cette demande de quota appartient à un autre appareil.")
+        return {"request_id": data.request_id, "idempotent_replay": True, "leases": [{
+            "id": row.id, "product_id": row.product_id, "allocated_qty": row.allocated_qty,
+            "remaining_qty": row.remaining_qty, "status": row.status
+        } for row in existing]}
+    reserved_rows = db.query(ManageInkStockLease).filter(
+        ManageInkStockLease.store_id == data.store_id, ManageInkStockLease.status == "active",
+        ManageInkStockLease.remaining_qty > 0
+    ).with_for_update().all()
+    reserved = {}
+    for row in reserved_rows:
+        key = str(row.product_id)
+        reserved[key] = reserved.get(key, 0) + row.remaining_qty
+    leases = []
+    for product_id, quantity in requested.items():
+        product = products.get(product_id)
+        if not product:
+            raise HTTPException(status_code=404, detail=f"Article {product_id} absent du stock serveur.")
+        available = max(0, int(product.get("q", 0) or 0) - reserved.get(product_id, 0))
+        if quantity > available:
+            raise HTTPException(status_code=409, detail=f"Quota insuffisant pour {product.get('n', product_id)} : {available} unité(s) disponibles.")
+        leases.append(ManageInkStockLease(
+            id=str(uuid.uuid5(uuid.UUID(data.request_id), product_id)),
+            store_id=data.store_id, device_id=data.device_id, product_id=product_id,
+            request_id=data.request_id, allocated_qty=quantity, remaining_qty=quantity, status="active"
+        ))
+    db.add_all(leases)
+    db.commit()
+    return {"request_id": data.request_id, "idempotent_replay": False, "leases": [{
+        "id": row.id, "product_id": row.product_id, "allocated_qty": row.allocated_qty,
+        "remaining_qty": row.remaining_qty, "status": row.status
+    } for row in leases]}
+
+
+@app.post("/api/sync/leases/release")
+def sync_release_leases(data: SyncLeaseRelease, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, _member_row = _member(db, data.store_id, identity)
+    _device(db, data.store_id, data.device_id, identity)
+    if not data.lease_ids or len(data.lease_ids) > 200:
+        raise HTTPException(status_code=422, detail="Sélection de quotas invalide.")
+    rows = db.query(ManageInkStockLease).filter(
+        ManageInkStockLease.store_id == data.store_id, ManageInkStockLease.device_id == data.device_id,
+        ManageInkStockLease.id.in_(data.lease_ids), ManageInkStockLease.status == "active"
+    ).with_for_update().all()
+    for row in rows:
+        row.remaining_qty, row.status, row.updated_at = 0, "released", datetime.utcnow()
+    db.commit()
+    return {"released": len(rows)}
+
+
+@app.get("/api/sync/backups")
+def sync_list_backups(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, store_id, identity)
+    if not _is_admin(member):
+        raise HTTPException(status_code=403, detail="Les sauvegardes serveur sont réservées à l'administrateur.")
+    rows = db.query(ManageInkSyncBackup).filter_by(store_id=store_id).order_by(
+        ManageInkSyncBackup.created_at.desc()
+    ).limit(SYNC_BACKUP_RETENTION_DAYS).all()
+    return {"backups": [{
+        "id": row.id, "date": row.backup_date, "revision": row.revision,
+        "checksum": row.checksum, "created_at": row.created_at.isoformat() if row.created_at else None
+    } for row in rows]}
+
+
+@app.get("/api/sync/backups/{backup_id}")
+def sync_get_backup(backup_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    row = db.query(ManageInkSyncBackup).filter_by(id=backup_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Sauvegarde introuvable.")
+    _store, member = _member(db, row.store_id, identity)
+    if not _is_admin(member):
+        raise HTTPException(status_code=403, detail="Les sauvegardes serveur sont réservées à l'administrateur.")
+    return {
+        "id": row.id, "store_id": row.store_id, "date": row.backup_date,
+        "revision": row.revision, "checksum": row.checksum,
+        "snapshot": json.loads(row.payload_json)
+    }
