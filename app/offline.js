@@ -43,8 +43,11 @@ async function miOfflineRequest(storeName, mode, action) {
     let request;
     try { request = action(store); }
     catch (error) { reject(error); return; }
-    request.onsuccess = () => resolve(request.result);
+    let result;
+    request.onsuccess = () => { result = request.result; };
     request.onerror = () => reject(request.error || new Error("Opération IndexedDB échouée"));
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || new Error("Transaction IndexedDB échouée"));
     tx.onabort = () => reject(tx.error || new Error("Transaction locale annulée"));
   });
 }
@@ -156,12 +159,12 @@ function miOfflineSaveCurrent() {
 }
 async function miOfflineMaybeBackup(force) {
   if (!miStorageKey || miStorageKey === "sm" || !D || !D.s) return;
+  const nowTime = Date.now();
+  const day = new Date(nowTime).toISOString().slice(0, 10);
   try {
     const backups = await miOfflineGetBackups(miStorageKey);
     const sorted = (backups || []).sort((a, b) => b.createdAt - a.createdAt);
-    const nowTime = Date.now();
     if (!force && sorted.length && nowTime - sorted[0].createdAt < 24 * 60 * 60 * 1000) return;
-    const day = new Date(nowTime).toISOString().slice(0, 10);
     const backup = {
       id: miStorageKey + "::" + day,
       contextKey: miStorageKey,
@@ -172,19 +175,30 @@ async function miOfflineMaybeBackup(force) {
     const updated = (await miOfflineGetBackups(miStorageKey)).sort((a, b) => b.createdAt - a.createdAt);
     for (const stale of updated.slice(14)) await miOfflineDelete("backups", stale.id);
   } catch (error) {
-    console.warn("ManageInk automatic backup:", error);
+    // Secours pour les navigateurs où IndexedDB est désactivé.
+    try {
+      const key = miStorageKey + "::auto_backup";
+      const previous = JSON.parse(LS.getItem(key) || "null");
+      if (!force && previous?.createdAt && nowTime - previous.createdAt < 24 * 60 * 60 * 1000) return;
+      LS.setItem(key, JSON.stringify({ createdAt: nowTime, data: miOfflineClone(D) }));
+    } catch (_) {
+      console.warn("ManageInk automatic backup:", error);
+    }
   }
 }
 async function miOfflineLoadBackup() {
   try {
     const backups = await miOfflineGetBackups(miStorageKey);
-    return (backups || []).sort((a, b) => b.createdAt - a.createdAt)[0] || null;
-  } catch (_) {
-    try {
-      const legacy = LS.getItem("smbak");
-      return legacy ? { data: JSON.parse(legacy), createdAt: 0 } : null;
-    } catch (_) { return null; }
-  }
+    if (backups?.length) return backups.sort((a, b) => b.createdAt - a.createdAt)[0];
+  } catch (_) {}
+  try {
+    const automatic = JSON.parse(LS.getItem(miStorageKey + "::auto_backup") || "null");
+    if (automatic?.data) return automatic;
+  } catch (_) {}
+  try {
+    const legacy = LS.getItem("smbak");
+    return legacy ? { data: JSON.parse(legacy), createdAt: 0 } : null;
+  } catch (_) { return null; }
 }
 
 window.miActivateLocalStore = async function(workspace, store) {
@@ -386,6 +400,19 @@ window.miInitOfflineFirst = async function() {
 // La fonction miInit initiale appelle miAfterLogin : on conserve cette entrée
 // pour la compatibilité, mais elle bascule sur l'accès local en cas de réseau absent.
 window.miInit = miInitOfflineFirst;
+
+window.miLogout = async function() {
+  try { if (navigator.onLine) await miCall("/api/identity/logout", {}); } catch (_) {}
+  try {
+    await miOfflineDelete("meta", "last_context");
+    await miOfflineDelete("meta", "cached_session");
+  } catch (_) {
+    try { LS.removeItem("mi_meta_last_context"); LS.removeItem("mi_meta_cached_session"); } catch (_) {}
+  }
+  miIdentity = null; miSession = null; miActiveWorkspace = null; miActiveStore = null;
+  miOfflineCurrent = false;
+  miLoginView();
+};
 
 window.showLock = function() {
   if (!miHasLocalPin) return toast("Définissez un code PIN local dans Paramètres.");
