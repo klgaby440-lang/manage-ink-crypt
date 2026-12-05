@@ -366,7 +366,7 @@ function miActivateLocalStore(workspace,store){
 }
 
 let ssort='n',home=1,ring=0,fo=0,fr=0,sq='',sf='all',sec='inv',tab=0,sel=null,rc=[],chat=[],calc='',ha=[];
-const save=()=>{try{LS[miStorageKey]=JSON.stringify(D)}catch(e){}},fm=n=>Number(n).toLocaleString('fr-FR',{maximumFractionDigits:1})+' '+D.s.cur,sum=a=>a.reduce((s,x)=>s+(x.t||0),0),now=()=>{const d=new Date();return[d.toISOString().slice(0,10),d.toTimeString().slice(0,8)]};
+const save=()=>{try{LS[miStorageKey]=JSON.stringify(D)}catch(e){}try{if(typeof miOfflineSaveCurrent==="function")miOfflineSaveCurrent()}catch(e){}},fm=n=>Number(n).toLocaleString('fr-FR',{maximumFractionDigits:1})+' '+D.s.cur,sum=a=>a.reduce((s,x)=>s+(x.t||0),0),now=()=>{const d=new Date();return[d.toISOString().slice(0,10),d.toTimeString().slice(0,8)]};
 const toast=t=>{const e=$('#ts');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2200)};
 const st=p=>p.q<=0?['Épuisé','bad']:p.q<=p.t?['Critique','warn']:['Normal','ok'];
 function draw(){document.body.classList.toggle('home',!!home);document.body.classList.toggle('stk',!home&&sec=='inv'&&tab==0);document.body.classList.toggle('solo',!home&&!(sec=='inv'&&tab==2));draw0();if(home)homeUI()}
