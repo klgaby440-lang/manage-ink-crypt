@@ -29,6 +29,7 @@ jobs:
           Path("/tmp/manageink-business.js").write_bytes(source)
           PY
           node --check /tmp/manageink-business.js
+          node tests/business-engine.test.cjs /tmp/manageink-business.js
           python - <<'PY'
           import re
           from pathlib import Path
