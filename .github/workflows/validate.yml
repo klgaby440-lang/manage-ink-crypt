@@ -21,6 +21,15 @@ jobs:
           node --check app/offline.js
           node --check app/sw.js
           python - <<'PY'
+          import base64
+          import gzip
+          from pathlib import Path
+          encoded = Path("app/business.js.gz.b64").read_text(encoding="ascii")
+          source = gzip.decompress(base64.b64decode(encoded, validate=True))
+          Path("/tmp/manageink-business.js").write_bytes(source)
+          PY
+          node --check /tmp/manageink-business.js
+          python - <<'PY'
           import re
           from pathlib import Path
           html = Path("app/index.html").read_text(encoding="utf-8")
@@ -37,5 +46,7 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v2' app/sw.js
+          grep -q 'manageink-shell-v3' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
+          grep -q '/app-static/business.js' app/index.html
+          grep -q 'business_engine' main.py
