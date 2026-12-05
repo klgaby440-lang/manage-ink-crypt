@@ -55,10 +55,12 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v4' app/sw.js
+          grep -q 'manageink-shell-v5' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
           grep -q '/app-static/sync.js' app/index.html
+          grep -q 'miOfflineVerifyPin' app/index.html
+          grep -q 'miOfflineVerifyPin' app/offline.js
           grep -q 'app.mount' main.py
           grep -q '/api/sync/push' sync_api.py
           grep -q '/api/sync/pull' sync_api.py
