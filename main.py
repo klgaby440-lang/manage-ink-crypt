@@ -123,6 +123,22 @@ class ManageInkInvitation(Base):
     created_by_crypt_id = Column(String(68), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+class ManageInkWorkspace(Base):
+    __tablename__ = "manageink_workspaces"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_crypt_id = Column(String(68), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class ManageInkWorkspaceStore(Base):
+    __tablename__ = "manageink_workspace_stores"
+    __table_args__ = (UniqueConstraint("workspace_id", "store_id", name="uq_manageink_workspace_store"),)
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(String(36), ForeignKey("manageink_workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    added_by_crypt_id = Column(String(68), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
 # Initialisation des tables PostgreSQL
 def initialize_database():
     try:
@@ -287,6 +303,12 @@ class StoreInvite(BaseModel):
     email: str
     role: str = "cashier"
 
+class WorkspaceCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+
+class WorkspaceStoreJoin(BaseModel):
+    store_id: str = Field(min_length=8, max_length=64)
+
 def crypt_request(path: str, payload: dict = None, token: str = None):
     if not CRYPT_API_URL.startswith("https://"):
         raise HTTPException(status_code=503, detail="CRYPT_API_URL doit utiliser HTTPS.")
@@ -356,52 +378,187 @@ def crypt_logout(response: Response):
     response.delete_cookie(MANAGEINK_COOKIE_NAME, path="/", httponly=True, secure=True, samesite="lax")
     return {"ok": True}
 
+def _workspace_owned_by(db: Session, workspace_id: str, crypt_id: str):
+    workspace = db.query(ManageInkWorkspace).filter_by(
+        id=workspace_id, owner_crypt_id=crypt_id
+    ).first()
+    if not workspace:
+        raise HTTPException(status_code=404, detail="Espace de travail introuvable.")
+    return workspace
+
 @app.get("/api/identity/session")
 def crypt_session(identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
-    rows = db.query(ManageInkStoreMember, ManageInkStore).join(
-        ManageInkStore, ManageInkStore.id == ManageInkStoreMember.store_id
+    crypt_id = identity["crypt_id"]
+    workspaces = db.query(ManageInkWorkspace).filter_by(
+        owner_crypt_id=crypt_id
+    ).order_by(ManageInkWorkspace.created_at.asc()).all()
+
+    # Migration douce : les boutiques créées avant l'arrivée des espaces sont
+    # rattachées au premier espace, sans toucher aux données de la boutique.
+    memberships = db.query(ManageInkStore, ManageInkStoreMember).join(
+        ManageInkStoreMember, ManageInkStoreMember.store_id == ManageInkStore.id
     ).filter(
-        ManageInkStoreMember.crypt_id == identity["crypt_id"],
+        ManageInkStoreMember.crypt_id == crypt_id,
         ManageInkStoreMember.status == "active",
         ManageInkStore.is_active == 1
     ).all()
-    return {"account": identity, "stores": [
-        {"id": store.id, "name": store.name, "currency": store.currency, "role": member.role}
-        for member, store in rows
-    ]}
+    changed = False
+    if memberships and not workspaces:
+        default_workspace = ManageInkWorkspace(
+            owner_crypt_id=crypt_id, name="Mon espace de travail"
+        )
+        db.add(default_workspace)
+        db.flush()
+        workspaces = [default_workspace]
+        changed = True
 
-@app.post("/api/stores", status_code=201)
-def create_manageink_store(data: StoreCreate, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    if workspaces:
+        target_workspace = workspaces[0]
+        for store, member in memberships:
+            linked = db.query(ManageInkWorkspaceStore).filter_by(
+                workspace_id=target_workspace.id, store_id=store.id
+            ).first()
+            if not linked:
+                db.add(ManageInkWorkspaceStore(
+                    workspace_id=target_workspace.id, store_id=store.id,
+                    added_by_crypt_id=crypt_id
+                ))
+                changed = True
+    if changed:
+        db.commit()
+
+    workspace_payload = []
+    all_stores = []
+    for workspace in workspaces:
+        rows = db.query(ManageInkStore, ManageInkStoreMember).join(
+            ManageInkWorkspaceStore,
+            ManageInkWorkspaceStore.store_id == ManageInkStore.id
+        ).join(
+            ManageInkStoreMember,
+            (ManageInkStoreMember.store_id == ManageInkStore.id) &
+            (ManageInkStoreMember.crypt_id == crypt_id)
+        ).filter(
+            ManageInkWorkspaceStore.workspace_id == workspace.id,
+            ManageInkStoreMember.status == "active",
+            ManageInkStore.is_active == 1
+        ).all()
+        stores = [{
+            "id": store.id, "name": store.name, "currency": store.currency,
+            "role": member.role
+        } for store, member in rows]
+        all_stores.extend(stores)
+        workspace_payload.append({
+            "id": workspace.id, "name": workspace.name,
+            "created_at": workspace.created_at.isoformat() if workspace.created_at else None,
+            "stores": stores
+        })
+    return {"account": identity, "workspaces": workspace_payload, "stores": all_stores}
+
+@app.post("/api/workspaces", status_code=201)
+def create_manageink_workspace(
+    data: WorkspaceCreate,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db)
+):
+    name = data.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Le nom de l'espace est trop court.")
+    workspace = ManageInkWorkspace(owner_crypt_id=identity["crypt_id"], name=name)
+    db.add(workspace)
+    db.commit()
+    db.refresh(workspace)
+    return {"workspace": {"id": workspace.id, "name": workspace.name, "stores": []}}
+
+@app.post("/api/workspaces/{workspace_id}/stores", status_code=201)
+def create_manageink_store_in_workspace(
+    workspace_id: str,
+    data: StoreCreate,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db)
+):
+    workspace = _workspace_owned_by(db, workspace_id, identity["crypt_id"])
+    name = data.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Le nom de la boutique est trop court.")
     currency = data.currency.strip().upper()
     if not re.fullmatch(r"[A-Z]{3}", currency):
         raise HTTPException(status_code=422, detail="Code devise invalide.")
-    owned = db.query(ManageInkStoreMember).filter(
-        ManageInkStoreMember.crypt_id == identity["crypt_id"],
-        ManageInkStoreMember.role == "owner",
-        ManageInkStoreMember.status == "active"
-    ).first()
-    if owned:
-        raise HTTPException(status_code=409, detail="Ce compte possède déjà une boutique ManageInk.")
+
     store = ManageInkStore(
-        owner_crypt_id=identity["crypt_id"], name=data.name.strip(),
-        phone=(data.phone or "").strip(), address=(data.address or "").strip(), currency=currency
+        owner_crypt_id=identity["crypt_id"], name=name,
+        phone=(data.phone or "").strip(), address=(data.address or "").strip(),
+        currency=currency
     )
-    # Le UUID de store est généré à l'INSERT/flush par SQLAlchemy.
-    # Il faut donc persister le magasin dans la transaction avant de créer son propriétaire.
     db.add(store)
     db.flush()
     if not store.id:
         db.rollback()
         raise HTTPException(status_code=500, detail="Impossible de générer l'identifiant de la boutique.")
 
-    member = ManageInkStoreMember(
+    # Le créateur initial devient l'administrateur de la boutique.
+    db.add(ManageInkStoreMember(
         store_id=store.id, crypt_id=identity["crypt_id"],
-        email=identity.get("email", ""), full_name=identity.get("full_name", ""), role="owner"
-    )
-    db.add(member)
+        email=identity.get("email", ""), full_name=identity.get("full_name", ""),
+        role="admin", status="active"
+    ))
+    db.add(ManageInkWorkspaceStore(
+        workspace_id=workspace.id, store_id=store.id,
+        added_by_crypt_id=identity["crypt_id"]
+    ))
     db.commit()
     db.refresh(store)
-    return {"store": {"id": store.id, "name": store.name, "currency": store.currency, "role": "owner"}}
+    return {"store": {
+        "id": store.id, "name": store.name, "currency": store.currency, "role": "admin"
+    }}
+
+@app.post("/api/workspaces/{workspace_id}/join", status_code=200)
+def join_manageink_store(
+    workspace_id: str,
+    data: WorkspaceStoreJoin,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db)
+):
+    workspace = _workspace_owned_by(db, workspace_id, identity["crypt_id"])
+    store_id = data.store_id.strip()
+    store = db.query(ManageInkStore).filter_by(id=store_id, is_active=1).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="Aucune boutique active ne correspond à cet identifiant.")
+
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store.id, crypt_id=identity["crypt_id"]
+    ).first()
+    if member and member.status != "active":
+        raise HTTPException(status_code=403, detail="Votre accès à cette boutique n'est pas actif.")
+    if not member:
+        member = ManageInkStoreMember(
+            store_id=store.id, crypt_id=identity["crypt_id"],
+            email=identity.get("email", ""), full_name=identity.get("full_name", ""),
+            role="cashier", status="active"
+        )
+        db.add(member)
+
+    linked = db.query(ManageInkWorkspaceStore).filter_by(
+        workspace_id=workspace.id, store_id=store.id
+    ).first()
+    if not linked:
+        db.add(ManageInkWorkspaceStore(
+            workspace_id=workspace.id, store_id=store.id,
+            added_by_crypt_id=identity["crypt_id"]
+        ))
+    db.commit()
+    return {"store": {
+        "id": store.id, "name": store.name, "currency": store.currency,
+        "role": member.role
+    }, "message": "Boutique rattachée à votre espace de travail."}
+
+# Ancienne route conservée pour compatibilité : toute nouvelle boutique doit
+# désormais être créée depuis un espace de travail.
+@app.post("/api/stores", status_code=410)
+def legacy_create_store():
+    raise HTTPException(
+        status_code=410,
+        detail="Créez d'abord un espace de travail, puis votre boutique depuis cet espace."
+    )
 
 @app.get("/api/stores/{store_id}/members")
 def manageink_members(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
