@@ -414,6 +414,11 @@ window.miLogout = async function() {
   miLoginView();
 };
 
+window.lockNow = function() {
+  if (!miHasLocalPin) return toast("Définissez un code PIN local dans Paramètres.");
+  showLock();
+};
+
 window.showLock = function() {
   if (!miHasLocalPin) return toast("Définissez un code PIN local dans Paramètres.");
   const host = document.getElementById("lk");
@@ -536,10 +541,13 @@ window.rst = async function() {
 function miUpdateNetworkStatus() {
   const host = document.getElementById("mi-network-status");
   if (!host) return;
-  const offline = !navigator.onLine || miOfflineCurrent;
-  host.textContent = offline ? "Hors ligne · données conservées sur cet appareil" : "En ligne";
-  host.dataset.state = offline ? "offline" : "online";
-  host.hidden = !offline;
+  const offline = !navigator.onLine;
+  const localOnly = miOfflineCurrent;
+  host.textContent = offline
+    ? "Hors ligne · données conservées sur cet appareil"
+    : (localOnly ? "Mode local · synchronisation serveur à configurer" : "En ligne");
+  host.dataset.state = (offline || localOnly) ? "offline" : "online";
+  host.hidden = !offline && !localOnly;
 }
 window.addEventListener("online", miUpdateNetworkStatus);
 window.addEventListener("offline", miUpdateNetworkStatus);
