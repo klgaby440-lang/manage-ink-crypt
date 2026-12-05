@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pathlib import Path
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -22,7 +22,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localho
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
-engine = create_engine(DATABASE_URL, pool_size=10, max_overflow=20)
+engine = create_engine(DATABASE_URL, pool_size=10, max_overflow=20, pool_pre_ping=True, connect_args={"connect_timeout": 5})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -78,7 +78,15 @@ class SaleItem(Base):
     product = relationship("Product")
 
 # Initialisation des tables PostgreSQL
-Base.metadata.create_all(bind=engine)
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception as exc:
+    # La base ne doit pas bloquer l'affichage de l'interface web.
+    print(
+        "ManageInk : base PostgreSQL indisponible au démarrage "
+        f"({type(exc).__name__}). L'interface reste accessible.",
+        flush=True
+    )
 
 # ==========================================
 # 🔒 SCHÉMAS PYDANTIC & DEPENDANCIES
@@ -315,8 +323,16 @@ def root():
 
 @app.get("/api/health")
 def health():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        database_status = "online"
+    except Exception:
+        database_status = "unavailable"
+
     return {
         "status": "online",
         "application": "ManageInk",
+        "database": database_status,
         "entreprise": "CRYPT Enterprise"
     }
