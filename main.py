@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pathlib import Path
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
@@ -14,7 +16,7 @@ from jose import JWTError, jwt
 # ==========================================
 
 # Variables d'environnement pour Render/Supabase
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localhost:5432/sokomaster_db")
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localhost:5432/manageink_db")
 
 # Correctif pour la compatibilité URI avec SQLAlchemy (postgres:// -> postgresql://)
 if DATABASE_URL.startswith("postgres://"):
@@ -137,11 +139,11 @@ def create_access_token(data: dict):
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 # ==========================================
-# 🚀 API FASTAPI & ENDPOINTS SOKOMASTER
+# 🚀 API FASTAPI & ENDPOINTS MANAGEINK
 # ==========================================
 
 app = FastAPI(
-    title="SokoMaster API Core",
+    title="ManageInk API Core",
     description="CRYPT Enterprise Production Engine with PostgreSQL",
     version="3.0.0"
 )
@@ -299,6 +301,22 @@ def llink_business_assistant(query: str, db: Session = Depends(get_db)):
     
     return {"response": "Llink IA : Analyse commerciale effectuée. Toutes les métriques système sont stables."}
 
-@app.get("/")
+FRONTEND_PATH = Path(__file__).resolve().parent / "app" / "index.html"
+
+@app.get("/", include_in_schema=False)
 def root():
-    return {"status": "SokoMaster PostgreSQL API Online", "entreprise": "CRYPT Enterprise"}
+    if not FRONTEND_PATH.is_file():
+        raise HTTPException(
+            status_code=503,
+            detail="Interface ManageInk indisponible."
+        )
+    return FileResponse(FRONTEND_PATH, media_type="text/html")
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "online",
+        "application": "ManageInk",
+        "entreprise": "CRYPT Enterprise"
+    }
