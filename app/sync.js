@@ -180,6 +180,9 @@
     var fresh = (snapshot.transactions || []).filter(function (tx) {
       return !seen.has(String(tx.id));
     });
+    if (state.conflict && fresh.length) {
+      throw new Error("Résous le conflit de synchronisation avant d'enregistrer de nouvelles transactions.");
+    }
     var leases = clone(state.leases || []);
     fresh.forEach(function (tx) {
       if (tx.type !== "sale") return;
@@ -226,7 +229,7 @@
       var result = await originalPersist.apply(this, arguments);
       if (prepared) {
         try {
-          if (prepared.state.initialized || admin()) {
+          if (!prepared.state.conflict && (prepared.state.initialized || admin())) {
             await queueSnapshot(prepared.snapshot, prepared.state);
           }
           await writeState(prepared.state);
@@ -571,7 +574,7 @@
       });
       var merged = mergeSnapshots(conflict.remoteSnapshot, local);
       await clearOutbox();
-      D = merged;
+      D = preserveLocalDeviceSettings(merged);
       state.serverRevision = conflict.remoteRevision;
       state.cursor = conflict.remoteRevision;
       state.initialized = true;
@@ -641,6 +644,46 @@
     } catch (error) { toast(error.message || "Attribution impossible."); }
   };
 
+  window.miSyncReleaseOwnLeases = async function () {
+    if (!navigator.onLine) return toast("Connecte la caisse pour libérer ses quotas.");
+    var state = await readState();
+    if ((await listOutbox()).length && !(await miSyncPush())) return toast("Synchronise ou résous les opérations en attente d'abord.");
+    state = await readState();
+    var ids = (state.leases || []).filter(function (row) {
+      return row.status === "active" && Number(row.remaining_qty || 0) > 0;
+    }).map(function (row) { return row.id; });
+    if (!ids.length) return toast("Aucun quota inutilisé à libérer.");
+    try {
+      await request("/api/sync/leases/release", "POST", {
+        store_id: storeId(), device_id: state.deviceId, lease_ids: ids
+      });
+      await refreshDeviceLeases(state);
+      renderStatus();
+      draw();
+      toast("Les quotas non utilisés de cette caisse sont rendus au stock disponible.");
+    } catch (error) { toast(error.message || "Libération impossible."); }
+  };
+
+  window.miSyncDownloadBackup = async function () {
+    if (!navigator.onLine) return toast("Connecte-toi pour télécharger une sauvegarde serveur.");
+    if (!admin()) return toast("Téléchargement réservé à l'administrateur.");
+    try {
+      var list = await request("/api/sync/backups?store_id=" + encodeURIComponent(storeId()), "GET");
+      if (!list.backups || !list.backups.length) return toast("Aucune sauvegarde serveur disponible pour cette boutique.");
+      var latest = await request("/api/sync/backups/" + encodeURIComponent(list.backups[0].id), "GET");
+      var blob = new Blob([JSON.stringify(latest, null, 2)], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement("a");
+      link.href = url;
+      link.download = "manageink-backup-" + storeId() + "-rev" + latest.revision + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast("Sauvegarde serveur téléchargée.");
+    } catch (error) { toast(error.message || "Téléchargement impossible."); }
+  };
+
   async function renderStatus() {
     var el = document.getElementById("mi-sync-status");
     if (!el || !ctxKey()) return;
@@ -683,7 +726,10 @@
       '<p id="mi-sync-status">Vérification de la synchronisation…</p>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="b pr" type="button" onclick="miSyncNow()">Synchroniser maintenant</button>' +
-      '<button class="b" type="button" onclick="miSyncRefreshLeases()">Actualiser mes quotas</button></div>' +
+      '<button class="b" type="button" onclick="miSyncRefreshLeases()">Actualiser mes quotas</button>' +
+      '<button class="b" type="button" onclick="miSyncReleaseOwnLeases()">Libérer mon quota inutilisé</button>' +
+      (admin() ? '<button class="b" type="button" onclick="miSyncDownloadBackup()">Télécharger la dernière sauvegarde serveur</button>' : '') +
+      '</div>' +
       '<div id="mi-sync-conflict-actions" style="display:none;gap:8px;flex-wrap:wrap">' +
       '<p style="width:100%;color:var(--bad)">Conflit détecté. Les opérations locales ne sont pas supprimées.</p>' +
       '<button class="b" type="button" onclick="miSyncResolveConflict(&quot;merge&quot;)">Fusionner les historiques</button>' +
