@@ -335,7 +335,7 @@ window.miEnterStore = async function(workspace, store, offline = false) {
     document.getElementById("app").style.display = "";
     home = 1; sec = "inv"; tab = 0; sel = null;
     draw();
-    if (D.s.lock && miHasLocalPin && !offline) showLock();
+    if (D.s.lock && miHasLocalPin) showLock();
     if (offline) {
       document.body.dataset.offline = "true";
       miUpdateNetworkStatus();
