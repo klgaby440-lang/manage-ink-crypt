@@ -110,6 +110,7 @@ try:
     raise AssertionError("The second checkout was allowed to reserve oversold stock.")
 except HTTPException as exc:
     assert exc.status_code == 409
+    db.rollback()
 
 timestamp = datetime.now(timezone.utc).isoformat()
 sale_id = str(uuid.uuid4())
