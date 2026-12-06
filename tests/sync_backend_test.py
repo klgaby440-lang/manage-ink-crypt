@@ -34,6 +34,9 @@ for expected_route in (
     ("GET", "/api/sync/backups"),
     ("GET", "/api/sync/backups/{backup_id}"),
     ("GET", "/api/stores/{store_id}/members"),
+    ("GET", "/api/stores/{store_id}/staff"),
+    ("GET", "/api/stores/{store_id}/messages"),
+    ("POST", "/api/stores/{store_id}/messages"),
     ("PUT", "/api/stores/{store_id}/members/{crypt_id}"),
 ):
     assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
@@ -91,6 +94,43 @@ db.commit()
 admin_identity = {"crypt_id": admin_id, "email": "admin@example.test"}
 manager_identity = {"crypt_id": manager_id, "email": "manager@example.test"}
 cashier_identity = {"crypt_id": cashier_id, "email": "cashier@example.test"}
+
+# La liste des destinataires est visible à tous les membres actifs, sans exposer les e-mails.
+directory = main.list_store_staff(store_id, manager_identity, db)
+assert {person["crypt_id"] for person in directory["staff"]} == {admin_id, cashier_id}
+assert all("email" not in person for person in directory["staff"])
+
+group_created = main.create_store_message(
+    store_id, main.StoreMessageCreate(text="Annonce pour toute l'équipe."),
+    admin_identity, db
+)["message"]
+private_created = main.create_store_message(
+    store_id, main.StoreMessageCreate(text="Message confidentiel.", recipient_crypt_id=manager_id),
+    admin_identity, db
+)["message"]
+admin_messages = main.list_store_messages(store_id, identity=admin_identity, db=db)["messages"]
+manager_messages = main.list_store_messages(store_id, identity=manager_identity, db=db)["messages"]
+cashier_messages = main.list_store_messages(store_id, identity=cashier_identity, db=db)["messages"]
+assert {message["id"] for message in admin_messages} == {group_created["id"], private_created["id"]}
+assert {message["id"] for message in manager_messages} == {group_created["id"], private_created["id"]}
+assert {message["id"] for message in cashier_messages} == {group_created["id"]}
+assert private_created["recipient_crypt_id"] == manager_id
+assert all(message["text"] != "Message confidentiel." for message in cashier_messages)
+stored_private = db.query(main.ManageInkStoreMessage).filter_by(id=private_created["id"]).one()
+assert stored_private.body_encrypted.startswith(sync_api._ENCRYPTED_PREFIX)
+
+for invalid_recipient in ("INK_UNKNOWN_MEMBER", admin_id):
+    try:
+        main.create_store_message(
+            store_id,
+            main.StoreMessageCreate(text="Message non autorisé.", recipient_crypt_id=invalid_recipient),
+            admin_identity,
+            db,
+        )
+        raise AssertionError("A private message accepted an invalid recipient.")
+    except HTTPException as exc:
+        assert exc.status_code in (404, 422)
+        db.rollback()
 
 sync_api.sync_device(sync_api.SyncDeviceRegister(
     store_id=store_id, device_id=admin_device, device_name="Caisse admin"
@@ -490,8 +530,10 @@ csrf = "same-origin-csrf-token"
 main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_csrf=True)
 
 main.initialize_database()
-assert db.query(main.ManageInkSchemaMigration).filter_by(version=8).count() == 1
-assert db.query(main.ManageInkStoreMessage).count() == 0
+assert db.query(main.ManageInkSchemaMigration).filter_by(version=9).count() == 1
+assert db.query(main.ManageInkStoreMessage).count() == 2
+message_columns = {column["name"] for column in main.inspect(engine).get_columns("manageink_store_messages")}
+assert "recipient_crypt_id" in message_columns
 
 integrity = sync_api.sync_integrity(store_id, cashier_identity, db)
 assert integrity["status"] == "ok", integrity
