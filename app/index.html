@@ -395,6 +395,33 @@ function miActivateLocalStore(workspace,store){
 let ssort='n',home=1,ring=0,fo=0,fr=0,sq='',sf='all',sec='inv',tab=0,sel=null,rc=[],chat=[],calc='',ha=[];
 const save=()=>{try{LS[miStorageKey]=JSON.stringify(D)}catch(e){}try{if(typeof miOfflineSaveCurrent==="function")miOfflineSaveCurrent()}catch(e){}},fm=n=>Number(n).toLocaleString('fr-FR',{maximumFractionDigits:1})+' '+D.s.cur,sum=a=>a.reduce((s,x)=>s+(x.t||0),0),now=()=>{const d=new Date();return[d.toISOString().slice(0,10),d.toTimeString().slice(0,8)]};
 const toast=t=>{const e=$('#ts');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2200)};
+let miDialogResolver=null;
+function miDialogEscape(value){return String(value==null?'':value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+window.miDialogResolve=function(value){
+ const dialog=$('#dg'),resolve=miDialogResolver;miDialogResolver=null;
+ if(dialog&&dialog.open)dialog.close();
+ if(resolve)resolve(!!value);
+};
+window.miConfirm=function(message,title='Confirmation',confirmLabel='Confirmer',danger=false){
+ return new Promise(resolve=>{
+  const dialog=$('#dg');
+  if(!dialog){toast(String(message));resolve(false);return}
+  miDialogResolver=resolve;
+  dialog.onclose=()=>{if(miDialogResolver){const done=miDialogResolver;miDialogResolver=null;done(false)}};
+  dialog.innerHTML=`<h3>${miDialogEscape(title)}</h3><p class="mut" style="white-space:pre-wrap">${miDialogEscape(message)}</p><div class="dr"><button class="b" type="button" onclick="miDialogResolve(false)">Annuler</button><button class="b ${danger?'bad':'pr'}" type="button" onclick="miDialogResolve(true)">${miDialogEscape(confirmLabel)}</button></div>`;
+  dialog.showModal();
+ });
+};
+window.miShowCopyValue=function(value,label='Identifiant de la boutique'){
+ const dialog=$('#dg');if(!dialog){toast('Identifiant : '+value);return}
+ dialog.innerHTML=`<h3>${miDialogEscape(label)}</h3><label>Copiez cette valeur</label><input id="mi-copy-value" type="text" readonly value="${miDialogEscape(value)}" style="width:100%"><div class="dr"><button class="b" type="button" onclick="$('#dg').close()">Fermer</button><button class="b pr" type="button" onclick="miCopyDialogValue()">Copier</button></div>`;
+ dialog.showModal();const input=$('#mi-copy-value');if(input){input.focus();input.select()}
+};
+window.miCopyDialogValue=async function(){
+ const input=$('#mi-copy-value');if(!input)return;
+ try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(input.value);$('#dg').close();toast('Valeur copiée');return}}catch(_){}
+ input.focus();input.select();toast('Sélectionnez la valeur puis copiez-la.');
+};
 const st=p=>p.q<=0?['Épuisé','bad']:p.q<=p.t?['Critique','warn']:['Normal','ok'];
 function draw(){document.body.classList.toggle('home',!!home);document.body.classList.toggle('stk',!home&&sec=='inv'&&tab==0);document.body.classList.toggle('solo',!home&&!(sec=='inv'&&tab==2));draw0();if(home)homeUI()}
 function draw0(){document.body.classList.toggle('receipt-mode',!home&&sec=='inv'&&tab==2);$('#nv').innerHTML=Object.entries(SEC).filter(e=>e[0]!='hi').map(([k,v])=>`<button class="${k==sec?'on':''}" onclick="go('${k}')">${ic(v[1])}<span>${v[0]}</span></button>`).join('');const T=SEC[sec][2];$('#tb').innerHTML=T.map((t,i)=>`<button class="${i==tab?'on':''}" onclick="tab=${i};sel=null;draw()">${t}</button>`).join('');$('#tb').style.display=T.length?'':'none';{const th=document.documentElement.dataset.theme,dk=th=='dark';$('#hd').innerHTML=`<div class="hl"><button class="hb" aria-label="Retour" onclick="home=2;fo=0;draw()">${ic('back')}<span>Retour</span></button><div><h1>${SEC[sec][0]}</h1><small>${new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}</small></div></div><button class="b" onclick="thm(document.documentElement.dataset.theme=='dark'?'light':'dark');draw()">${ic(dk?'sun':'moon')}<span>${dk?'Mode clair':'Mode sombre'}</span></button>`}$('#sf').innerHTML=`<b>${esc(D.s.shop)}</b>${esc(D.s.adr)}<button class="mi-change-context" onclick="miBackToWorkspace()">Changer d’espace / boutique</button>`;$('#m').innerHTML=V[sec+tab]();$('#m').scrollTop=0;if(sec+tab=='inv2')rtot();if(sec+tab=='tools0'){const m=$('#ms');m.scrollTop=m.scrollHeight}if(sec+tab==='msg0')miMessengerStart();else miMessengerStop()}
@@ -424,7 +451,7 @@ V.hi2=()=>`<h2>Historique des chats</h2>${(D.ch||[]).map(c=>`<div class="cd" sty
 V.hi3=()=>`<h2>Historique des reçus</h2><div class="cd tw"><table><thead><tr><th>Date</th><th>Heure</th><th>Articles</th><th>Total</th></tr></thead><tbody>${(D.rh||[]).map(r=>`<tr style="cursor:default"><td>${r.d}</td><td>${r.h}</td><td>${r.n}</td><td><b>${fm(r.t)}</b></td></tr>`).join('')||'<tr><td colspan="4" class="em">Aucun reçu exporté</td></tr>'}</tbody></table></div>`;
 V.hi4=()=>`<h2>Dettes soldées</h2><div class="cd tw"><table><thead><tr><th>Client</th><th>Somme</th><th>Téléphone</th><th>Dette du</th><th>Soldée le</th></tr></thead><tbody>${(D.ds||[]).map(x=>`<tr style="cursor:default"><td><b>${esc(x.n)}</b></td><td>${fm(x.m)}</td><td>${esc(x.tel||'')}</td><td>${x.d}</td><td>${x.s}</td></tr>`).join('')||'<tr><td colspan="5" class="em">Aucune dette soldée</td></tr>'}</tbody></table></div>`;
 const HI=[['Ventes','chart'],['Achats','box'],['Chats','chat'],['Reçus','receipt'],['Dettes soldées','debt']];
-function copyStoreId(){const id=window.MANAGEINK_ACTIVE_STORE?.id;if(!id)return toast("Identifiant indisponible");if(navigator.clipboard?.writeText)navigator.clipboard.writeText(id).then(()=>toast("Identifiant de la boutique copié")).catch(()=>prompt("Copiez l'identifiant de la boutique",id));else prompt("Copiez l'identifiant de la boutique",id)}
+async function copyStoreId(){const id=window.MANAGEINK_ACTIVE_STORE?.id;if(!id)return toast("Identifiant indisponible");try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(id);return toast("Identifiant de la boutique copié")}}catch(_){}window.miShowCopyValue(id)}
 function lockNow(){if(!D.s.pin)return toast('Définissez d’abord un code PIN dans Paramètres');showLock()}
 /* ---- Inventaire ---- */
 const rows=q=>D.p.filter(p=>p.n.toLowerCase().includes((q||'').toLowerCase())).map(p=>{const s=st(p);return`<tr class="${sel==p.id?'on':''}" onclick="sel=${p.id};$('#tbd').innerHTML=rows($('#q').value);bar()"><td>${p.id}</td><td><b>${p.n}</b></td><td>${p.q}<span class="mt ${s[1]}"><i style="width:${Math.min(100,p.q/Math.max(p.t*3,1)*100)}%"></i></span></td><td>${p.t}</td><td>${fm(p.a)}</td><td>${fm(p.v)}</td><td><span class="ch ${s[1]}">${s[0]}</span></td></tr>`}).join('')||'<tr><td colspan="7" class="em">Aucun produit</td></tr>';
@@ -434,7 +461,50 @@ function fanHTML(L,cur){return L.map(h=>`<button class="sp${cur&&h[0]==sec&&h[1]
 V.inv0=()=>{const A=D.p,c=k=>A.filter(p=>st(p)[1]==k).length;return`<div class="sk"><header class="skh"><div class="hl"><button class="hb" aria-label="Retour" onclick="home=2;fo=0;draw()">${ic('back')}<span>Retour</span></button><div><h1>Stock</h1><small>${A.length} produit(s)</small></div></div></header><div class="skk"><div class="cd k"><small>Valeur d’achat</small><b>${fm(A.reduce((t,p)=>t+p.q*p.a,0))}</b></div><div class="cd k"><small>Valeur de vente</small><b>${fm(A.reduce((t,p)=>t+p.q*p.v,0))}</b></div></div><div class="sr">${ic('search')}<input id="q" value="${esc(sq)}" placeholder="Rechercher un produit…" oninput="sq=this.value;skl()"></div><div style="display:flex;gap:8px;margin-bottom:14px"><select onchange="ssort=this.value;skl()" aria-label="Trier" style="flex:1">${[['n','Trier : nom A-Z'],['q','Trier : quantité (faible d’abord)'],['v','Trier : valeur du stock'],['m','Trier : marge']].map(o=>`<option value="${o[0]}" ${ssort==o[0]?'selected':''}>${o[1]}</option>`).join('')}</select><button class="b" onclick="csv()">${ic('dl')}CSV</button></div><div class="seg">${[['all','Tous',A.length],['ok','Normal',c('ok')],['warn','Critique',c('warn')],['bad','Épuisé',c('bad')]].map(x=>`<button class="${sf==x[0]?'on':''}" onclick="sf='${x[0]}';draw()">${x[1]}<b>${x[2]}</b></button>`).join('')}</div><div id="skl">${skrows()}</div></div>`};
 function bar(){const p=D.p.find(x=>x.id==sel);if(!$('#ab'))return;$('#ab').innerHTML=p?`<span><b>${p.n}</b> · ${p.q} en stock</span><div><button class="b ok" onclick="act('a')">${ic('plus')}Achat</button><button class="b pr" onclick="act('v')">${ic('min')}Vente</button><button class="b bad" onclick="del()">${ic('trash')}Supprimer</button></div>`:'<span class="mut">Sélectionnez un produit pour agir</span>'}
 function ask(t,l,v,cb){ask.cb=cb;const d=$('#dg');d.innerHTML=`<h3>${t}</h3><label>${l}</label><input id="dv" type="number" min="1" value="${v}"><div class="dr"><button class="b" onclick="$('#dg').close()">Annuler</button><button class="b pr" onclick="const x=+$('#dv').value;$('#dg').close();ask.cb(x)">Valider</button></div>`;d.showModal()}
-function act(k){const p=D.p.find(x=>x.id==sel);ask(k=='a'?'Nouvel achat':'Nouvelle vente','Quantité',1,n=>{if(!(n>0))return toast('Quantité invalide');if(k=='v'&&n>p.q)return toast('Stock insuffisant');const[d,h]=now();p.q+=k=='a'?n:-n;(k=='a'?D.pu:D.sa).unshift({n:p.n,q:n,t:n*(k=='a'?p.a:p.v),h,d});save();draw();bar();toast(k=='a'?'Achat enregistré':'Vente enregistrée')})}
+function act(k){
+ const p=D.p.find(x=>x.id==sel);
+ if(!p)return toast('Sélectionne d’abord un produit.');
+ if(k==='a'){
+  ask('Nouvel achat','Quantité',1,n=>{
+   if(!(n>0))return toast('Quantité invalide');
+   const[d,h]=now();p.q+=n;D.pu.unshift({n:p.n,q:n,t:n*p.a,h,d});save();draw();bar();toast('Achat enregistré')
+  });
+  return;
+ }
+ const dialog=$('#dg');
+ const currency=esc(D.s.cur||'FC');
+ dialog.innerHTML='<h3>Nouvelle vente</h3><p class="mut">'+esc(p.n)+' · Stock disponible : '+p.q+'</p>'+
+  '<label>Quantité</label><input id="mi-sale-qty" type="number" min="1" step="1" value="1">'+
+  '<label>Montant total de la vente ('+currency+')</label><input id="mi-sale-total" type="number" min="0.01" step="any" value="'+Math.max(0,Number(p.v||0))+'">'+
+  '<p class="mut">Entre le montant total demandé au client pour toute la quantité.</p>'+
+  '<div class="dr"><button class="b" type="button" onclick="$(\'#dg\').close()">Annuler</button>'+
+  '<button class="b pr" type="button" onclick="miSaleSaveTotal()">Enregistrer la vente</button></div>';
+ dialog.showModal();
+};
+function miSaleSaveTotal(){
+ const p=D.p.find(x=>x.id==sel);
+ const quantity=Number($('#mi-sale-qty')&&$('#mi-sale-qty').value);
+ const total=Number($('#mi-sale-total')&&$('#mi-sale-total').value);
+ if(!p)return toast('Produit introuvable.');
+ if(!Number.isSafeInteger(quantity)||quantity<=0)return toast('La quantité doit être un entier positif.');
+ if(quantity>Number(p.q||0))return toast('Stock insuffisant.');
+ if(!Number.isFinite(total)||total<=0)return toast('Saisis un montant total supérieur à zéro.');
+ const stockBefore=Number(p.q||0),stockAfter=stockBefore-quantity;
+ const unitPrice=total/quantity,costUnit=Number(p.a||0);
+ const[d,h]=now(),at=new Date().toISOString();
+ const transactionId=crypto.randomUUID(),movementId=crypto.randomUUID(),saleId=crypto.randomUUID();
+ const line={productId:p.id,productName:p.n,qty:quantity,unitPrice,costUnit,total,delta:-quantity,stockBefore,stockAfter};
+ const transaction={id:transactionId,type:'sale',lines:[line],total,date:d,time:h,at};
+ const movement={id:movementId,transactionId,productId:p.id,productName:p.n,qty:quantity,delta:-quantity,unitPrice,costUnit,total,stockBefore,stockAfter,date:d,time:h,at};
+ D.transactions=Array.isArray(D.transactions)?D.transactions:[];
+ D.movements=Array.isArray(D.movements)?D.movements:[];
+ D.sa=Array.isArray(D.sa)?D.sa:[];
+ p.q=stockAfter;
+ D.transactions.unshift(transaction);
+ D.movements.unshift(movement);
+ D.sa.unshift({id:saleId,transactionId,productId:p.id,n:p.n,q:quantity,unitPrice,costUnit,costTotal:costUnit*quantity,t:total,d,h});
+ $('#dg').close();save();draw();bar();toast('Vente enregistrée sur cet appareil.');
+}
 function pedit(){const p=D.p.find(x=>x.id==sel);ask('Prix de vente de « '+p.n+' »','Nouveau prix ('+D.s.cur+')',p.v,x=>{if(!(x>0))return toast('Prix invalide');p.v=x;save();draw();toast('Prix modifié')})}
 function del(){const p=D.p.find(x=>x.id==sel);ask('Supprimer « '+p.n+' » ?','Saisissez 1 pour confirmer',0,n=>{if(n!=1)return;D.p=D.p.filter(x=>x.id!=sel);sel=null;save();draw();toast('Produit supprimé')})}
 V.inv1=()=>`<h2>Enregistrer un nouveau produit</h2><div class="cd" style="max-width:560px">${[['Nom du produit','text','Nom du produit'],['Quantité initiale','number','ex: 100'],['Seuil critique','number','ex: 5'],['Prix d’achat unitaire','number','ex: 15000'],['Prix de vente unitaire','number','ex: 20000']].map((f,i)=>`<label>${f[0]}</label><input id="f${i}" type="${f[1]}" oninput="mgc()" placeholder="${f[2]}">`).join('')}<div class="tot"><span class="mut">Marge unitaire</span><b id="mg">—</b></div><button class="b pr w" onclick="addp()">${ic('plus')}Ajouter le produit</button></div>`;
@@ -481,7 +551,7 @@ else{if(RF.send&&r.tel)rwa(r);else toast(RF.send&&!r.tel?'Reçu enregistré · a
 rc=[];Object.assign(RF,{cl:'',tel:'',give:'',desc:''});draw()}
 function rview(i){const r=D.rh[i];if(!r)return;$('#dg').innerHTML=`<h3>${r.ref||'Reçu'}</h3><pre style="font:11px/1.5 ui-monospace,Consolas,monospace;overflow:auto;white-space:pre;margin-bottom:12px">${esc(rtxt(r))}</pre><button class="b pr w" style="margin:0" onclick="$('#dg').close()">Fermer</button>`;$('#dg').showModal()}
 function rre(i){const r=D.rh[i];if(!r)return;$('#pv').textContent=rtxt(r);print()}
-function rdel(i){if(!confirm('Supprimer ce reçu de l’historique ?'))return;D.rh.splice(i,1);save();rdr()}
+async function rdel(i){if(!await window.miConfirm('Supprimer ce reçu de l’historique ?','Supprimer le reçu','Supprimer',true))return;D.rh.splice(i,1);save();rdr()}
 /* ---- Outils & IA ---- */
 function miChatHtml(value){return esc(String(value==null?"":value)).replace(/\\r\\n?/g,"\\n").replace(/\\n/g,"<br>")}
 function miLoadChatHistory(){
@@ -637,7 +707,7 @@ if($('#d9').checked&&p){if(q>p.q)return toast('Stock insuffisant');p.q-=q;D.sa.u
 D.db.unshift({n,tel:$('#d1').value.trim(),pr,q,u,tot,m:tot-ac,pay:ac?[{a:ac,d:now()[0]}]:[],d:$('#d7').value||now()[0],e:$('#d8').value||''});save();draw();toast('Dette ajoutée')}
 function dpay(i){const d=D.db[i];ask('Versement de '+d.n,'Montant ('+D.s.cur+') · reste '+d.m,d.m,x=>{if(!(x>0))return toast('Montant invalide');d.tot=dtot(d);x=Math.min(x,d.m);d.pay=[...(d.pay||[]),{a:x,d:now()[0]}];d.m-=x;if(d.m<=0)return solde(i);save();draw();toast('Versement enregistré')})}
 function solde(i){const d=D.db[i],t=dtot(d);D.ds=[{...d,m:t,s:now()[0]},...(D.ds||[])];D.db.splice(i,1);save();draw();toast('Dette soldée')}
-function ddel(i){if(!confirm('Supprimer cette dette ?'))return;D.db.splice(i,1);save();draw()}
+async function ddel(i){if(!await window.miConfirm('Supprimer cette dette ?','Supprimer la dette','Supprimer',true))return;D.db.splice(i,1);save();draw()}
 function dwa(i){const d=D.db[i],n=(d.tel||'').replace(/\D/g,'');window.open('https://wa.me/'+n+'?text='+encodeURIComponent(`Bonjour ${d.n}, petit rappel : il vous reste ${fm(d.m)} à payer pour ${d.pr||'votre achat'} chez ${D.s.shop}. Merci !`),'_blank')}
 function dcsv(){const r=[['Client','Téléphone','Produit','Qté','Prix unitaire','Total','Reste','Date','Échéance'],...D.db.map(d=>[d.n,d.tel||'',d.pr||'',d.q||'',d.u||'',dtot(d),d.m,d.d,d.e||''])].map(x=>x.join(';')).join('\n'),a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+r],{type:'text/csv'}));a.download='dettes.csv';a.click()}
 /* ---- Statistiques ---- */
@@ -672,7 +742,7 @@ function sets(){['shop','tel','adr','cur','pin'].forEach(k=>D.s[k]=$('#s_'+k).va
 function rest(){try{D=JSON.parse(LS.smbak);save();draw();toast('Sauvegarde restaurée')}catch(e){toast('Aucune sauvegarde disponible')}}
 function bkp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(D)],{type:'application/json'}));a.download='manageink_sauvegarde_'+now()[0]+'.json';a.click()}
 function impf(i){const f=i.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const x=JSON.parse(r.result);if(!x.p||!x.s)throw 0;D=x;save();draw();toast('Sauvegarde importée')}catch(e){toast('Fichier invalide')}};r.readAsText(f)}
-function rst(){if(!confirm('Effacer TOUTES les données ? Cette action est définitive.'))return;try{delete LS.sm}catch(e){}try{LS.removeItem('sm')}catch(e){}location.reload()}
+async function rst(){if(!await window.miConfirm('Effacer TOUTES les données ? Cette action est définitive.','Effacer toutes les données','Effacer',true))return;try{delete LS.sm}catch(e){}try{LS.removeItem('sm')}catch(e){}location.reload()}
 function csv(){const r=[['ID','Produit','Qté','Seuil','PA','PV'],...D.p.map(p=>[p.id,p.n,p.q,p.t,p.a,p.v])].map(x=>x.join(';')).join('\n'),a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+r],{type:'text/csv'}));a.download='manageink_stock.csv';a.click()}
 /* ---- Verrouillage ---- */
 function showLock(){const l=$('#lk');l.innerHTML='<div><div class="lg" style="justify-content:center"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div style="text-align:left"><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><p class="mut" style="margin-top:18px">Entrez votre code PIN</p><input type="password" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" id="pin" autofocus></div>';l.classList.add('on');$('#pin').oninput=async e=>{if(!/^[0-9]{4,8}$/.test(e.target.value))return;if(await miOfflineVerifyPin(e.target.value,miStorageKey)){l.classList.remove('on');e.target.value=''}}}

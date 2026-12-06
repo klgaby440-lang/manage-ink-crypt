@@ -679,7 +679,7 @@ window.miSettingsSave = async function() {
 
 window.miSettingsRemovePin = async function() {
   if (!miHasLocalPin) return miSettingsMessage("Aucun PIN local n'est configuré.", true);
-  if (!confirm("Retirer le PIN local de cette boutique ?")) return;
+  if (!await window.miConfirm("Retirer le PIN local de cette boutique ?","Retirer le PIN","Retirer",true)) return;
   try {
     await miOfflineDelete("meta", miOfflinePinKey(miStorageKey));
     try { LS.removeItem("mi_meta_" + miOfflinePinKey(miStorageKey)); } catch (_) {}
@@ -709,7 +709,7 @@ window.miSettingsRestore = async function() {
     const backup = await miOfflineLoadBackup();
     if (!backup?.data) return miSettingsMessage("Aucune sauvegarde locale n'est disponible.", true);
     const date = backup.createdAt ? new Date(backup.createdAt).toLocaleString("fr-FR") : "ancienne sauvegarde";
-    if (!confirm("Restaurer la sauvegarde du " + date + " ? Les données actuelles de cette boutique seront remplacées.")) return;
+    if (!await window.miConfirm("Restaurer la sauvegarde du " + date + " ? Les données actuelles de cette boutique seront remplacées.","Restaurer une sauvegarde","Restaurer",true)) return;
     const restored = miOfflineClone(backup.data);
     if (!restored || !Array.isArray(restored.p) || !restored.s) throw new Error("Le fichier de sauvegarde ne contient pas de données ManageInk valides.");
     D = restored;
@@ -763,7 +763,7 @@ window.miSettingsImport = function(input) {
       const parsed = JSON.parse(String(reader.result || ""));
       const imported = parsed?.format === "manageink-local-backup-v2" ? parsed.data : parsed;
       if (!imported || !Array.isArray(imported.p) || !imported.s) throw new Error("Le fichier ne contient pas une sauvegarde ManageInk valide.");
-      if (!confirm("Importer cette sauvegarde dans la boutique active ? Les données actuelles seront remplacées.")) return;
+      if (!await window.miConfirm("Importer cette sauvegarde dans la boutique active ? Les données actuelles seront remplacées.","Importer une sauvegarde","Importer",true)) return;
       const safeData = miOfflineClone(imported);
       const importedPin = String(safeData.s.pin || "");
       safeData.s.pin = "";
@@ -793,7 +793,7 @@ window.miSettingsTheme = function(theme) {
 };
 
 window.miSettingsClearCurrentStore = async function() {
-  if (!confirm("Effacer les données et les sauvegardes locales de cette boutique sur cet appareil ? Les autres boutiques ne seront pas touchées.")) return;
+  if (!await window.miConfirm("Effacer les données et les sauvegardes locales de cette boutique sur cet appareil ? Les autres boutiques ne seront pas touchées.","Effacer les données locales","Effacer",true)) return;
   try {
     if (miOfflineSaveTimer) {
       clearTimeout(miOfflineSaveTimer);

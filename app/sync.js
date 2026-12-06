@@ -149,17 +149,6 @@
       "GET"
     );
   }
-  async function refreshLeases(state) {
-    var result = await request(
-      "/api/sync/leases?store_id=" + encodeURIComponent(storeId()) +
-      "&device_id=" + encodeURIComponent(state.deviceId),
-      "GET"
-    );
-    state.leases = result.leases || [];
-    state.available = result.available || [];
-    await writeState(state);
-    return result;
-  }
   async function refreshRegisteredDevices(force) {
     if (!navigator.onLine || !canManageStock()) return registeredDevices;
     if (!force && now() - devicesRefreshedAt < 30000) return registeredDevices;
@@ -196,56 +185,40 @@
     return operation;
   }
 
-  async function chargeLocalSales(snapshot, state) {
-    var currentIds = transactionIds(snapshot);
-    if (!Array.isArray(state.seenTransactionIds)) {
-      state.seenTransactionIds = currentIds;
-      return;
-    }
-    var seen = new Set(state.seenTransactionIds);
-    var fresh = (snapshot.transactions || []).filter(function (tx) {
-      return !seen.has(String(tx.id));
-    });
-    if (state.conflict && fresh.length) {
-      throw new Error("Résous le conflit de synchronisation avant d'enregistrer de nouvelles transactions.");
-    }
-    var leases = clone(state.leases || []);
-    fresh.forEach(function (tx) {
-      if (tx.type !== "sale") return;
-      (tx.lines || []).forEach(function (line) {
-        var remaining = Number(line.qty || 0);
-        var pid = String(line.productId);
-        leases.forEach(function (lease) {
-          if (remaining <= 0 || String(lease.product_id) !== pid || lease.status !== "active") return;
-          var used = Math.min(remaining, Number(lease.remaining_qty || 0));
-          lease.remaining_qty = Number(lease.remaining_qty || 0) - used;
-          remaining -= used;
-          if (lease.remaining_qty <= 0) lease.status = "consumed";
-        });
-        if (remaining > 0) {
-          var product = (snapshot.p || []).find(function (p) { return String(p.id) === pid; });
-          throw new Error(
-            "Quota hors ligne insuffisant pour « " + (product ? product.n : pid) +
-            " » : il manque " + remaining + " unité(s). Connecte cette caisse et réserve du stock."
-          );
+  async function persistAndQueue() {
+    // IndexedDB/local storage is the source of truth. A remote conflict, an
+    // expired session or an unavailable server must never block a local write.
+    var result = await originalPersist.apply(this, arguments);
+    if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) return result;
+    try {
+      var state = await readState();
+      var snapshot = clone(D);
+      state.seenTransactionIds = transactionIds(snapshot);
+      if (state.conflict) {
+        state.conflict.localSnapshot = clone(snapshot);
+        await writeState(state);
+        setStatus("Données locales enregistrées · fusion automatique à la prochaine synchronisation.");
+      } else if (state.initialized || admin()) {
+        var queued = await queueSnapshot(snapshot, state);
+        await writeState(state);
+        if (navigator.onLine && queued) {
+          if (busy) pushAgain = true;
+          else window.setTimeout(function () { miSyncPush(); }, 0);
         }
-      });
-    });
-    state.leases = leases;
-    state.seenTransactionIds = currentIds;
+      } else {
+        await writeState(state);
+        setStatus("Données locales enregistrées · attente de l'initialisation par l'administrateur.");
+      }
+      if (state.conflict && navigator.onLine) {
+        if (busy) pushAgain = true;
+        else window.setTimeout(function () { syncStart(); }, 0);
+      }
+    } catch (syncError) {
+      setStatus("Données locales enregistrées · synchronisation à reprendre : " + (syncError.message || "erreur"));
+      console.warn("ManageInk sync queue:", syncError);
+    }
+    return result;
   }
-
-  async function prepareBeforePersist() {
-    if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) return null;
-    var state = await readState();
-    var previousState = clone(state);
-    var snapshot = clone(D);
-    if (!Array.isArray(state.seenTransactionIds)) state.seenTransactionIds = transactionIds(snapshot);
-    else await chargeLocalSales(snapshot, state);
-    await writeState(state);
-    return { state: state, previousState: previousState, snapshot: snapshot };
-  }
-
   async function persistAndQueue() {
     if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) {
       return originalPersist.apply(this, arguments);
@@ -353,6 +326,44 @@
     return merged;
   }
 
+  async function autoMergeConflict(state) {
+    var conflict = state && state.conflict;
+    if (!conflict || !conflict.remoteSnapshot) return false;
+    var remote = conflict.remoteSnapshot;
+    var local = clone(D);
+    await miOfflinePut("backups", {
+      id: ctxKey() + "::sync-auto-merge::" + now(),
+      contextKey: ctxKey(),
+      createdAt: now(),
+      reason: "Copie locale avant fusion automatique",
+      data: clone(local)
+    });
+    var merged = mergeSnapshots(remote, local);
+    await clearOutbox();
+    D = preserveLocalDeviceSettings(merged);
+    state.serverRevision = Number(conflict.remoteRevision || state.serverRevision || 0);
+    state.cursor = state.serverRevision;
+    state.initialized = true;
+    state.lastSyncedHash = await digest(remote);
+    state.lastQueuedHash = state.lastSyncedHash;
+    state.seenTransactionIds = transactionIds(merged);
+    state.conflict = null;
+    await writeState(state);
+    suppressQueue = true;
+    try {
+      if (typeof originalPersist === "function") await originalPersist();
+    } finally {
+      suppressQueue = false;
+    }
+    var queued = await queueSnapshot(clone(D), state, "snapshot");
+    if (!queued) throw new Error("La fusion locale n'a pas été mise en file.");
+    await writeState(state);
+    syncReady = true;
+    if (typeof draw === "function") draw();
+    setStatus("Conflit fusionné · reprise de la synchronisation automatique.");
+    return true;
+  }
+
   async function applyRemote(remote, state) {
     if (!remote.snapshot) return;
     await persistRemoteSnapshot(remote.snapshot);
@@ -362,13 +373,20 @@
     state.lastSyncedHash = await digest(remote.snapshot);
     state.lastQueuedHash = state.lastSyncedHash;
     state.seenTransactionIds = transactionIds(remote.snapshot);
+    state.memberRole = remote.role || state.memberRole || "";
+    if (remote.role && window.MANAGEINK_ACTIVE_STORE) window.MANAGEINK_ACTIVE_STORE.role = remote.role;
     state.conflict = null;
     await writeState(state);
   }
 
   async function reconcilePull(state) {
     var remote = await pull(state);
+    if (remote.role && window.MANAGEINK_ACTIVE_STORE) window.MANAGEINK_ACTIVE_STORE.role = remote.role;
     var pending = await listOutbox();
+    if (!pending.length && state.memberRole && remote.role && state.memberRole !== remote.role) {
+      await applyRemote(remote, state);
+      return true;
+    }
     if (!remote.initialized) {
       if (state.initialized || state.serverRevision > 0) {
         state.conflict = { code: "server_state_missing", message: "L'état serveur a disparu. Aucune donnée locale n'est remplacée." };
@@ -480,7 +498,11 @@
               localSnapshot: item.snapshot
             };
             await writeState(state);
-            setStatus("Conflit détecté · les opérations sont conservées dans l'outbox.");
+            setStatus("Conflit détecté · fusion automatique en cours.");
+            if (receipt.code === "revision_conflict" && remote && remote.snapshot) {
+              await autoMergeConflict(state);
+              pushAgain = true;
+            }
             return false;
           } else {
             state.lastError = receipt.message || "Opération non confirmée.";
@@ -501,7 +523,7 @@
         await writeState(state);
         setStatus("Synchronisation terminée · révision " + state.serverRevision + ".");
         await reconcilePull(state);
-        await refreshLeases(state).catch(function () {});
+
         return true;
       }
       setStatus(remaining.length + " opération(s) restent en attente.");
@@ -522,18 +544,6 @@
         }, 0);
       }
     }
-  }
-
-  async function refreshDeviceLeases(state) {
-    var result = await request(
-      "/api/sync/leases?store_id=" + encodeURIComponent(storeId()) +
-      "&device_id=" + encodeURIComponent(state.deviceId),
-      "GET"
-    );
-    state.leases = result.leases || [];
-    state.available = result.available || [];
-    await writeState(state);
-    return result;
   }
 
   async function syncStart() {
@@ -565,10 +575,14 @@
       }
       await reconcilePull(state);
       state = await readState();
+      if (state.conflict && state.conflict.remoteSnapshot) {
+        await autoMergeConflict(state);
+        state = await readState();
+      }
       syncReady = !state.conflict;
       if (syncReady && (await listOutbox()).length) await miSyncPush();
       state = await readState();
-      if (state.initialized && !state.conflict && !(await listOutbox()).length) await refreshLeases(state);
+
       if (canManageStock()) await refreshRegisteredDevices(true).catch(function () {});
     } catch (error) {
       syncReady = !!state.initialized || !!storeId();
@@ -582,7 +596,7 @@
     var conflict = state.conflict;
     if (!conflict || !conflict.remoteSnapshot) return toast("Aucun conflit récupérable à résoudre.");
     if (mode === "remote") {
-      var localCopy = conflict.localSnapshot || clone(D);
+      var localCopy = clone(D);
       await miOfflinePut("backups", {
         id: ctxKey() + "::sync-conflict::" + now(),
         contextKey: ctxKey(),
@@ -600,13 +614,13 @@
       state.seenTransactionIds = transactionIds(conflict.remoteSnapshot);
       state.conflict = null;
       await writeState(state);
-      await refreshDeviceLeases(state).catch(function () {});
+
       syncReady = true;
       draw();
       return toast("Version serveur chargée. La copie locale reste dans les sauvegardes.");
     }
     if (mode === "merge") {
-      var local = conflict.localSnapshot || clone(D);
+      var local = clone(D);
       await miOfflinePut("backups", {
         id: ctxKey() + "::sync-conflict::" + now(),
         contextKey: ctxKey(),
@@ -641,55 +655,11 @@
   };
 
   window.miSyncNow = async function () {
-    if (!navigator.onLine) return toast("Aucune connexion. Les opérations restent dans l'outbox.");
+    if (!navigator.onLine) return toast("Aucune connexion. Les données restent enregistrées sur cet appareil.");
     await syncStart();
     var state = await readState();
     if (!state.conflict && (await listOutbox()).length) await miSyncPush();
     renderStatus();
-  };
-
-  window.miSyncRefreshLeases = async function () {
-    if (!navigator.onLine) return toast("Connecte la caisse pour actualiser les quotas.");
-    var state = await readState();
-    if ((await listOutbox()).length && !(await miSyncPush())) {
-      return toast("Synchronise ou résous les opérations en attente d'abord.");
-    }
-    state = await readState();
-    try {
-      await refreshDeviceLeases(state);
-      renderStatus();
-      draw();
-      toast("Quotas de cette caisse actualisés.");
-    } catch (error) { toast(error.message || "Actualisation impossible."); }
-  };
-
-  window.miSyncAllocateFromForm = async function () {
-    if (!canManageStock()) return toast("Seul l'administrateur ou le gestionnaire de stock peut attribuer les quotas.");
-    if (!navigator.onLine) return toast("La caisse doit être connectée pour demander une réserve.");
-    var state = await readState();
-    if ((await listOutbox()).length && !(await miSyncPush())) {
-      return toast("Synchronise ou résous les opérations en attente d'abord.");
-    }
-    state = await readState();
-    var targetSelect = document.getElementById("mi-sync-target-device");
-    var targetDeviceId = targetSelect && targetSelect.value;
-    if (!targetDeviceId) return toast("Sélectionne une caisse destinataire.");
-    var items = (D.p || []).map(function (product) {
-      var input = document.getElementById("mi-sync-qty-" + product.id);
-      return { product_id: String(product.id), quantity: Number(input && input.value || 0) };
-    }).filter(function (item) { return Number.isInteger(item.quantity) && item.quantity > 0; });
-    if (!items.length) return toast("Saisis au moins une quantité à réserver.");
-    try {
-      await request("/api/sync/leases/allocate", "POST", {
-        store_id: storeId(), device_id: state.deviceId,
-        target_device_id: targetDeviceId, request_id: makeId(), items: items
-      });
-      if (targetDeviceId === state.deviceId) await refreshDeviceLeases(state);
-      await refreshRegisteredDevices(true);
-      renderStatus();
-      draw();
-      toast("Quota attribué à la caisse sélectionnée.");
-    } catch (error) { toast(error.message || "Attribution impossible."); }
   };
 
   window.miSyncRefreshDevices = async function () {
@@ -700,26 +670,6 @@
       renderStatus();
       toast(registeredDevices.length + " caisse(s) enregistrée(s).");
     } catch (error) { toast(error.message || "Liste des caisses indisponible."); }
-  };
-
-  window.miSyncReleaseOwnLeases = async function () {
-    if (!navigator.onLine) return toast("Connecte la caisse pour libérer ses quotas.");
-    var state = await readState();
-    if ((await listOutbox()).length && !(await miSyncPush())) return toast("Synchronise ou résous les opérations en attente d'abord.");
-    state = await readState();
-    var ids = (state.leases || []).filter(function (row) {
-      return row.status === "active" && Number(row.remaining_qty || 0) > 0;
-    }).map(function (row) { return row.id; });
-    if (!ids.length) return toast("Aucun quota inutilisé à libérer.");
-    try {
-      await request("/api/sync/leases/release", "POST", {
-        store_id: storeId(), device_id: state.deviceId, lease_ids: ids
-      });
-      await refreshDeviceLeases(state);
-      renderStatus();
-      draw();
-      toast("Les quotas non utilisés de cette caisse sont rendus au stock disponible.");
-    } catch (error) { toast(error.message || "Libération impossible."); }
   };
 
   function roleName(role) {
@@ -796,7 +746,7 @@
     if (!admin()) return toast("Seul l'administrateur peut autoriser un nouvel appareil.");
     if (!navigator.onLine) return toast("Connecte-toi pour autoriser cet appareil.");
     var state = await readState();
-    if (!confirm("Autoriser cette nouvelle caisse à synchroniser les données de la boutique ?")) return;
+    if (!await window.miConfirm("Autoriser cet appareil à synchroniser les données de la boutique ?","Autoriser un appareil","Autoriser")) return;
     try {
       await request("/api/sync/devices/approve", "POST", {
         store_id: storeId(), actor_device_id: state.deviceId, target_device_id: targetDeviceId
@@ -814,14 +764,14 @@
     if (targetDeviceId === state.deviceId) return toast("Tu ne peux pas révoquer l'appareil utilisé pour cette action.");
     var target = registeredDevices.find(function (row) { return row.device_id === targetDeviceId; });
     if (!target) return toast("Appareil non trouvé dans la liste actualisée.");
-    if (!confirm("Révoquer " + (target.device_name || "cet appareil") + " ? Il ne pourra plus synchroniser cette boutique et son quota inutilisé sera libéré.")) return;
+    if (!await window.miConfirm("Révoquer " + (target.device_name || "cet appareil") + " ? Il ne pourra plus synchroniser cette boutique.","Révoquer un appareil","Révoquer",true)) return;
     try {
       await request("/api/sync/devices/revoke", "POST", {
         store_id: storeId(), actor_device_id: state.deviceId, target_device_id: targetDeviceId
       });
       await refreshRegisteredDevices(true);
       renderStatus();
-      toast("Appareil révoqué. Son quota inutilisé a été libéré.");
+      toast("Appareil révoqué. Il ne peut plus synchroniser cette boutique.");
     } catch (error) { toast(error.message || "Révocation impossible."); }
   };
 
@@ -872,15 +822,11 @@
       if (canManageStock()) await refreshRegisteredDevices(false).catch(function () {});
       var state = await readState();
       var pending = await listOutbox();
-      var reserved = (state.leases || []).reduce(function (sum, row) {
-        return sum + Number(row.remaining_qty || 0);
-      }, 0);
       el.textContent = state.conflict
-        ? "Conflit à résoudre · " + pending.length + " opération(s) conservées."
+        ? "Conflit en cours de fusion · " + pending.length + " opération(s) conservées localement."
         : (!navigator.onLine
-          ? "Hors ligne · " + pending.length + " opération(s) en attente."
-          : "Révision " + (state.serverRevision || 0) + " · " + pending.length +
-            " opération(s) en attente · " + reserved + " unité(s) réservée(s) à cette caisse.");
+          ? "Hors ligne · " + pending.length + " opération(s) en attente sur cet appareil."
+          : "Synchronisation automatique active · révision " + (state.serverRevision || 0) + " · " + pending.length + " opération(s) en attente.");
       var actions = document.getElementById("mi-sync-conflict-actions");
       if (actions) actions.style.display = state.conflict && state.conflict.remoteSnapshot ? "flex" : "none";
       var deviceSelect = document.getElementById("mi-sync-target-device");
@@ -923,60 +869,42 @@
           });
         });
       }
-      var fields = document.getElementById("mi-sync-lease-fields");
-      if (fields && canManageStock()) {
-        fields.innerHTML = (D.p || []).filter(function (p) { return p.active !== false; }).map(function (p) {
-          var own = (state.leases || []).filter(function (x) { return String(x.product_id) === String(p.id); })
-            .reduce(function (sum, x) { return sum + Number(x.remaining_qty || 0); }, 0);
-          var available = (state.available || []).find(function (x) { return String(x.product_id) === String(p.id); });
-          return '<div class="rw"><span>' + escapeHtml(p.n) +
-            '<small class="mut" style="display:block">Réservé ici : ' + own +
-            ' · Non attribué : ' + (available ? available.available : "—") +
-            '</small></span><input id="mi-sync-qty-' + escapeHtml(p.id) +
-            '" type="number" min="0" step="1" value="0" style="max-width:110px"></div>';
-        }).join("") || '<p class="em">Aucun article actif.</p>';
-      }
+    } catch (_) {}
+  }
+
     } catch (_) {}
   }
 
   var originalSet0 = V.set0;
   V.set0 = function () {
     var html = originalSet0() +
-      '<div class="sn">Synchronisation serveur</div>' +
+      '<div class="sn">Données locales et synchronisation</div>' +
       '<div class="cd" style="display:grid;gap:10px">' +
-      '<p class="mut">Les changements sont d’abord enregistrés localement dans une outbox persistante. Une opération n’en est retirée qu’après accusé de réception du serveur.</p>' +
+      '<p class="mut">La base de cette boutique reste enregistrée sur cet appareil. Chaque changement est synchronisé automatiquement dès que la connexion est disponible.</p>' +
       '<p id="mi-sync-status">Vérification de la synchronisation…</p>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="b pr" type="button" onclick="miSyncNow()">Synchroniser maintenant</button>' +
-      '<button class="b" type="button" onclick="miSyncRefreshLeases()">Actualiser mes quotas</button>' +
-      '<button class="b" type="button" onclick="miSyncReleaseOwnLeases()">Libérer mon quota inutilisé</button>' +
       (admin() ? '<button class="b" type="button" onclick="miSyncDownloadBackup()">Télécharger la dernière sauvegarde serveur</button>' : '') +
       (admin() ? '<button class="b" type="button" onclick="miSyncCheckIntegrity()">Vérifier l’intégrité des données</button>' : '') +
       '</div>' +
-      (admin() ? '<p id="mi-sync-integrity" class="mut">Le contrôle des instantanés et sauvegardes serveur n’a pas encore été lancé.</p>' : '') +
+      (admin() ? '<p id="mi-sync-integrity" class="mut">Le contrôle des sauvegardes serveur n’a pas encore été lancé.</p>' : '') +
       '<div id="mi-sync-conflict-actions" style="display:none;gap:8px;flex-wrap:wrap">' +
-      '<p style="width:100%;color:var(--bad)">Conflit détecté. Les opérations locales ne sont pas supprimées.</p>' +
+      '<p style="width:100%;color:var(--bad)">Les opérations locales restent disponibles pendant la fusion.</p>' +
       '<button class="b" type="button" onclick="miSyncResolveConflict(&quot;merge&quot;)">Fusionner les historiques</button>' +
       '<button class="b bad" type="button" onclick="miSyncResolveConflict(&quot;remote&quot;)">Remplacer par le serveur (copie locale conservée)</button></div></div>' +
-      '<div class="sn">Réserves de stock par caisse</div>' +
-      '<div class="cd" style="display:grid;gap:8px">' +
-      '<p class="mut">Les quotas sont réservés sur le stock commun du serveur. Une nouvelle caisse de caissier doit être approuvée par un administrateur.</p>' +
       (canManageStock()
-        ? '<label>Caisse destinataire<select id="mi-sync-target-device" style="margin-top:5px"><option value="">Chargement des caisses…</option></select></label>' +
-          '<button class="b" type="button" onclick="miSyncRefreshDevices()">Actualiser les caisses</button>' +
-          '<div id="mi-sync-lease-fields"></div>' +
-          '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Attribuer le quota à cette caisse</button>'
-        : '<p class="mut">Les quotas de cette caisse sont attribués par l’administrateur ou le gestionnaire de stock. Tu peux libérer ici le quota inutilisé de cette caisse.</p>') +
-      '</div>' +
-      (canManageStock()
-        ? '<div class="sn">Appareils enregistrés</div><div class="cd" id="mi-sync-device-list"><p class="mut">Chargement des appareils…</p></div>'
+        ? '<div class="sn">Appareils connectés</div><div class="cd" id="mi-sync-device-list"><p class="mut">Actualisation automatique des appareils…</p></div>'
         : '') +
       (admin()
         ? '<div class="sn">Personnel de la boutique</div><div class="cd" style="display:grid;gap:10px">' +
-          '<p class="mut">Consulte les membres actifs et inactifs. Tu peux promouvoir un caissier en administrateur ou modifier son rôle directement ici.</p>' +
+          '<p class="mut">Consulte les membres actifs et inactifs. Tu peux modifier leur rôle depuis une session connectée.</p>' +
           '<button class="b" type="button" onclick="miPersonnelLoad(true)">Actualiser le personnel</button>' +
           '<div id="mi-personnel-list">Chargement du personnel…</div></div>'
         : '');
+    setTimeout(function(){renderStatus();if(canManageStock())refreshRegisteredDevices(true).then(renderStatus);if(admin())window.miPersonnelLoad(false);}, 0);
+    return html;
+  };
+
     setTimeout(function(){renderStatus();if(admin())window.miPersonnelLoad(false);}, 0);
     return html
   };
@@ -993,6 +921,12 @@
   window.addEventListener("online", function () {
     if (storeId()) syncStart().catch(function (error) { setStatus(error.message); });
   });
+  // Les autres appareils reçoivent aussi les changements pendant que l'application reste ouverte.
+  window.setInterval(function () {
+    if (navigator.onLine && storeId() && !busy) {
+      syncStart().catch(function (error) { setStatus("Mode local conservé · " + (error.message || "serveur indisponible")); });
+    }
+  }, 15000);
   window.addEventListener("offline", function () {
     setStatus("Hors ligne · les opérations restent enregistrées localement.");
     renderStatus();

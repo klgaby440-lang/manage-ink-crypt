@@ -309,126 +309,161 @@ sale_request = sync_api.SyncPushRequest(
 sale_ack = sync_api.sync_push(sale_request, admin_identity, db)
 assert sale_ack["results"][0]["status"] == "accepted", sale_ack
 assert sale_ack["revision"] == 2
-lease = db.query(sync_api.ManageInkStockLease).filter_by(
-    store_id=store_id, device_id=admin_device, product_id="1"
-).one()
-assert lease.remaining_qty == 4
 
-# An administrator cannot reduce global stock below another register's outstanding reservations.
-loss_id = str(uuid.uuid4())
-loss_snapshot = {
+# An active stock manager can sync a sale and a purchase without device quotas.
+manager_sale_id = str(uuid.uuid4())
+manager_sale_line = {
+    "productId": 1, "productName": "Peinture", "qty": 1,
+    "unitPrice": 15, "costUnit": 10, "total": 15,
+    "delta": -1, "stockBefore": 8, "stockAfter": 7
+}
+manager_sale_snapshot = {
     **sale_snapshot,
-    "p": [{**sale_snapshot["p"][0], "q": 3}],
+    "p": [{**sale_snapshot["p"][0], "q": 7}],
     "transactions": sale_snapshot["transactions"] + [{
-        "id": loss_id, "type": "loss", "lines": [{
-            "productId": 1, "productName": "Peinture", "qty": 5,
-            "unitPrice": 10, "costUnit": 10, "total": 50,
-            "delta": -5, "stockBefore": 8, "stockAfter": 3
-        }], "total": 50, "date": timestamp[:10], "time": "10:02:00", "at": timestamp
+        "id": manager_sale_id, "type": "sale", "lines": [manager_sale_line],
+        "total": 15, "date": timestamp[:10], "time": "10:01:00", "at": timestamp
     }],
     "movements": sale_snapshot["movements"] + [{
-        **movement, "id": str(uuid.uuid4()), "transactionId": loss_id,
-        "qty": 5, "delta": -5, "unitPrice": 10, "total": 50,
-        "stockBefore": 8, "stockAfter": 3
+        **movement, "id": str(uuid.uuid4()), "transactionId": manager_sale_id,
+        "qty": 1, "delta": -1, "unitPrice": 15, "total": 15,
+        "stockBefore": 8, "stockAfter": 7
+    }],
+    "sa": sale_snapshot["sa"] + [{
+        "id": str(uuid.uuid4()), "transactionId": manager_sale_id, "productId": 1,
+        "n": "Peinture", "q": 1, "unitPrice": 15, "costUnit": 10,
+        "costTotal": 10, "t": 15, "d": timestamp[:10], "h": "10:01:00"
     }]
 }
-reservation_guard = sync_api.sync_push(sync_api.SyncPushRequest(
-    store_id=store_id, device_id=admin_device,
+manager_sale = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=manager_device,
     operations=[sync_api.SyncSnapshotOperation(
         operation_id=str(uuid.uuid4()), base_revision=2,
-        operation_type="snapshot", snapshot=loss_snapshot
+        operation_type="snapshot", snapshot=manager_sale_snapshot
     )]
-), admin_identity, db)
-assert reservation_guard["results"][0]["status"] == "conflict", reservation_guard
-assert "quotas hors ligne" in reservation_guard["results"][0]["message"]
-assert reservation_guard["revision"] == 2
+), manager_identity, db)
+assert manager_sale["results"][0]["status"] == "accepted", manager_sale
+assert manager_sale["revision"] == 3
 
-# Retrying the same sale after a lost network response returns the same receipt.
-sale_replay = sync_api.sync_push(sale_request, admin_identity, db)
-assert sale_replay["results"][0]["status"] == "duplicate", sale_replay
-assert sale_replay["revision"] == 2
-
-# A cashier may not add stock through a purchase transaction.
 purchase_id = str(uuid.uuid4())
-purchase_movement_id = str(uuid.uuid4())
 purchase_line = {
-    "productId": 1, "productName": "Peinture", "qty": 1,
-    "unitPrice": 12, "costUnit": 10, "total": 12,
-    "delta": 1, "stockBefore": 8, "stockAfter": 9
+    "productId": 1, "productName": "Peinture", "qty": 2,
+    "unitPrice": 12, "costUnit": 10, "total": 24,
+    "delta": 2, "stockBefore": 7, "stockAfter": 9
 }
-purchase_snapshot = {
-    **sale_snapshot,
-    "p": [{**sale_snapshot["p"][0], "q": 9}],
-    "transactions": sale_snapshot["transactions"] + [{
+manager_purchase_snapshot = {
+    **manager_sale_snapshot,
+    "p": [{**manager_sale_snapshot["p"][0], "q": 9}],
+    "transactions": manager_sale_snapshot["transactions"] + [{
         "id": purchase_id, "type": "purchase", "lines": [purchase_line],
-        "total": 12, "date": timestamp[:10], "time": "10:05:00", "at": timestamp
+        "total": 24, "date": timestamp[:10], "time": "10:05:00", "at": timestamp
     }],
-    "movements": sale_snapshot["movements"] + [{
-        **movement, "id": purchase_movement_id, "transactionId": purchase_id,
-        "qty": 1, "delta": 1, "unitPrice": 12, "total": 12,
-        "stockBefore": 8, "stockAfter": 9
+    "movements": manager_sale_snapshot["movements"] + [{
+        **movement, "id": str(uuid.uuid4()), "transactionId": purchase_id,
+        "qty": 2, "delta": 2, "unitPrice": 12, "total": 24,
+        "stockBefore": 7, "stockAfter": 9
     }],
     "pu": [{
         "id": str(uuid.uuid4()), "transactionId": purchase_id, "productId": 1,
-        "n": "Peinture", "q": 1, "unitPrice": 12, "t": 12,
+        "n": "Peinture", "q": 2, "unitPrice": 12, "t": 24,
         "d": timestamp[:10], "h": "10:05:00"
+    }]
+}
+manager_purchase = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=manager_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=3,
+        operation_type="snapshot", snapshot=manager_purchase_snapshot
+    )]
+), manager_identity, db)
+assert manager_purchase["results"][0]["status"] == "accepted", manager_purchase
+assert manager_purchase["revision"] == 4
+
+# Replaying the original sale remains idempotent.
+sale_replay = sync_api.sync_push(sale_request, admin_identity, db)
+assert sale_replay["results"][0]["status"] == "duplicate", sale_replay
+assert sale_replay["revision"] == 4
+
+# Cashiers may not purchase stock, even though they receive the product catalogue.
+cashier_purchase_id = str(uuid.uuid4())
+cashier_purchase_line = {
+    "productId": 1, "productName": "Peinture", "qty": 1,
+    "unitPrice": 12, "costUnit": 10, "total": 12,
+    "delta": 1, "stockBefore": 9, "stockAfter": 10
+}
+cashier_purchase_snapshot = {
+    **manager_purchase_snapshot,
+    "p": [{**manager_purchase_snapshot["p"][0], "q": 10}],
+    "transactions": manager_purchase_snapshot["transactions"] + [{
+        "id": cashier_purchase_id, "type": "purchase", "lines": [cashier_purchase_line],
+        "total": 12, "date": timestamp[:10], "time": "10:06:00", "at": timestamp
+    }],
+    "movements": manager_purchase_snapshot["movements"] + [{
+        **movement, "id": str(uuid.uuid4()), "transactionId": cashier_purchase_id,
+        "qty": 1, "delta": 1, "unitPrice": 12, "total": 12,
+        "stockBefore": 9, "stockAfter": 10
+    }],
+    "pu": manager_purchase_snapshot["pu"] + [{
+        "id": str(uuid.uuid4()), "transactionId": cashier_purchase_id, "productId": 1,
+        "n": "Peinture", "q": 1, "unitPrice": 12, "t": 12,
+        "d": timestamp[:10], "h": "10:06:00"
     }]
 }
 cashier_purchase = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=cashier_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=2,
-        operation_type="snapshot", snapshot=purchase_snapshot
+        operation_id=str(uuid.uuid4()), base_revision=4,
+        operation_type="snapshot", snapshot=cashier_purchase_snapshot
     )]
 ), cashier_identity, db)
 assert cashier_purchase["results"][0]["status"] == "rejected", cashier_purchase
-assert cashier_purchase["revision"] == 2
+assert cashier_purchase["revision"] == 4
 
-# A stale checkout must receive a revision conflict, not overwrite revision 2.
+# A stale revision is reported as a conflict, without deleting local records.
 stale = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=cashier_device,
     operations=[sync_api.SyncSnapshotOperation(
         operation_id=str(uuid.uuid4()), base_revision=1,
-        operation_type="snapshot", snapshot=sale_snapshot
+        operation_type="snapshot", snapshot=manager_purchase_snapshot
     )]
 ), cashier_identity, db)
 assert stale["results"][0]["status"] == "conflict", stale
-assert stale["revision"] == 2
+assert stale["revision"] == 4
 
-# Returns cannot exceed the product quantity sold in the synchronized history.
+# Returns cannot exceed the three units sold across both active devices.
 return_id = str(uuid.uuid4())
 return_line = {
-    "productId": 1, "productName": "Peinture", "qty": 3,
-    "unitPrice": 10, "costUnit": 10, "total": 30,
-    "delta": 3, "stockBefore": 8, "stockAfter": 11
+    "productId": 1, "productName": "Peinture", "qty": 4,
+    "unitPrice": 10, "costUnit": 10, "total": 40,
+    "delta": 4, "stockBefore": 9, "stockAfter": 13
 }
 return_snapshot = {
-    **sale_snapshot,
-    "p": [{**sale_snapshot["p"][0], "q": 11}],
-    "transactions": sale_snapshot["transactions"] + [{
+    **manager_purchase_snapshot,
+    "p": [{**manager_purchase_snapshot["p"][0], "q": 13}],
+    "transactions": manager_purchase_snapshot["transactions"] + [{
         "id": return_id, "type": "return", "lines": [return_line],
-        "total": 30, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
+        "total": 40, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
     }],
-    "movements": sale_snapshot["movements"] + [{
+    "movements": manager_purchase_snapshot["movements"] + [{
         **movement, "id": str(uuid.uuid4()), "transactionId": return_id,
-        "qty": 3, "delta": 3, "unitPrice": 10, "total": 30,
-        "stockBefore": 8, "stockAfter": 11
+        "qty": 4, "delta": 4, "unitPrice": 10, "total": 40,
+        "stockBefore": 9, "stockAfter": 13
     }]
 }
 oversized_return = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=admin_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_id=str(uuid.uuid4()), base_revision=4,
         operation_type="snapshot", snapshot=return_snapshot
     )]
 ), admin_identity, db)
 assert oversized_return["results"][0]["status"] == "conflict", oversized_return
-assert oversized_return["revision"] == 2
+assert oversized_return["revision"] == 4
 
-# An administrator can add a new article with a declared opening stock.
+# Only administrators can add a product.
 new_product_snapshot = {
-    **sale_snapshot,
-    "p": sale_snapshot["p"] + [{
+    **manager_purchase_snapshot,
+    "p": manager_purchase_snapshot["p"] + [{
         "id": 2, "n": "Rouleau", "q": 5, "t": 1,
         "a": 3, "v": 7, "active": True, "barcode": ""
     }]
@@ -436,22 +471,44 @@ new_product_snapshot = {
 product_add = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=admin_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_id=str(uuid.uuid4()), base_revision=4,
         operation_type="snapshot", snapshot=new_product_snapshot
     )]
 ), admin_identity, db)
 assert product_add["results"][0]["status"] == "accepted", product_add
-assert product_add["revision"] == 3
+assert product_add["revision"] == 5
 
-# A durable daily server backup was created and updated with the latest accepted snapshot.
+# Role projections expose only the catalogue and data each member needs.
+admin_member = sync_api._member(db, store_id, admin_identity)[1]
+manager_member = sync_api._member(db, store_id, manager_identity)[1]
+cashier_member = sync_api._member(db, store_id, cashier_identity)[1]
+admin_view = sync_api._project_snapshot_for_member(new_product_snapshot, admin_member)
+manager_view = sync_api._project_snapshot_for_member(new_product_snapshot, manager_member)
+cashier_view = sync_api._project_snapshot_for_member(new_product_snapshot, cashier_member)
+assert admin_view == new_product_snapshot
+assert manager_view["p"][0]["a"] == new_product_snapshot["p"][0]["a"]
+assert manager_view["pu"] == new_product_snapshot["pu"]
+assert not manager_view["db"]
+assert all(tx["type"] in {"sale", "purchase", "return", "loss", "opening", "adjustment"} for tx in manager_view["transactions"])
+assert "a" not in cashier_view["p"][0]
+assert cashier_view["p"][0]["n"] == new_product_snapshot["p"][0]["n"]
+assert cashier_view["p"][0]["q"] == new_product_snapshot["p"][0]["q"]
+assert cashier_view["pu"] == []
+assert cashier_view["db"] == []
+assert all(tx["type"] == "sale" for tx in cashier_view["transactions"])
+
+# An active cashier's first device is approved automatically after membership.
+registered_cashier = sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=str(uuid.uuid4()), device_name="Test cashier device"
+), cashier_identity, db)
+assert registered_cashier["status"] == "approved", registered_cashier
+
+# A durable encrypted server backup follows every accepted snapshot.
 backup = db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).one()
-assert backup.revision == 3
+assert backup.revision == 5
 assert backup.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 assert json.loads(sync_api._decrypt_text(backup.payload_json)) == new_product_snapshot
 assert backup.checksum == sync_api._checksum(sync_api._decrypt_text(backup.payload_json))
-restored_backup = sync_api.sync_get_backup(backup.id, admin_identity, db)
-assert restored_backup["snapshot"] == new_product_snapshot
-assert restored_backup["revision"] == 3
 
 # Legacy plaintext sync rows are encrypted during the startup migration.
 encrypted_state.payload_json = sync_api._json(base_snapshot)

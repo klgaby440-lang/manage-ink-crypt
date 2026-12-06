@@ -1,5 +1,6 @@
 """ManageInk sync API: store-scoped revisions, idempotent snapshots and stock leases."""
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -259,6 +260,159 @@ def _snapshot_json(snapshot):
     return raw
 
 
+def _can_manage_stock(member):
+    return member.role in ("owner", "admin", "manager_stock")
+
+
+def _allowed_transaction_types(member):
+    if _is_admin(member):
+        return None
+    if member.role == "manager_stock":
+        return {"sale", "purchase", "return", "loss", "opening", "adjustment"}
+    return {"sale"}
+
+
+def _public_settings(snapshot):
+    settings = snapshot.get("s", {}) if isinstance(snapshot, dict) else {}
+    return {key: settings[key] for key in ("shop", "tel", "adr", "cur") if key in settings}
+
+
+def _project_role_row(name, row, member):
+    projected = copy.deepcopy(row)
+    if member.role == "cashier":
+        if name == "transactions":
+            for line in projected.get("lines", []) or []:
+                line.pop("costUnit", None)
+                line.pop("costTotal", None)
+        elif name == "movements":
+            projected.pop("costUnit", None)
+        elif name == "sa":
+            projected.pop("costUnit", None)
+            projected.pop("costTotal", None)
+    return projected
+
+
+def _project_snapshot_for_member(snapshot, member):
+    """Return only the store data the active member's role may read."""
+    if _is_admin(member):
+        return copy.deepcopy(snapshot)
+    allowed = _allowed_transaction_types(member) or set()
+    transactions = [
+        _project_role_row("transactions", row, member)
+        for row in snapshot.get("transactions", [])
+        if isinstance(row, dict) and row.get("type") in allowed
+    ]
+    transaction_ids = {str(row.get("id")) for row in transactions}
+    movements = [
+        _project_role_row("movements", row, member)
+        for row in snapshot.get("movements", [])
+        if isinstance(row, dict) and str(row.get("transactionId")) in transaction_ids
+    ]
+    cashier = member.role == "cashier"
+    if cashier:
+        product_fields = ("id", "n", "q", "t", "v", "active", "barcode")
+        products = [
+            {key: value for key, value in product.items() if key in product_fields}
+            for product in snapshot.get("p", [])
+        ]
+    else:
+        products = copy.deepcopy(snapshot.get("p", []))
+    projected = {
+        "p": products,
+        "s": _public_settings(snapshot),
+        "transactions": transactions,
+        "movements": movements,
+        "sa": [_project_role_row("sa", row, member) for row in snapshot.get("sa", [])],
+        "pu": [] if cashier else copy.deepcopy(snapshot.get("pu", [])),
+        "db": [],
+        "rh": [],
+        "ds": [],
+        "ch": [],
+    }
+    # Do not expose finance, debtors, supplier or private-chat collections to stock staff.
+    if not cashier and "priceHistory" in snapshot:
+        projected["priceHistory"] = copy.deepcopy(snapshot["priceHistory"])
+    return projected
+
+
+def _merge_role_snapshot(previous, incoming, member):
+    """Merge a role-scoped client snapshot into the canonical full store snapshot."""
+    if _is_admin(member):
+        return copy.deepcopy(incoming)
+
+    allowed_types = _allowed_transaction_types(member) or set()
+    result = copy.deepcopy(previous)
+    old_products = {
+        str(row.get("id")): row for row in previous.get("p", [])
+        if isinstance(row, dict) and row.get("id") is not None
+    }
+    incoming_products = {
+        str(row.get("id")): row for row in incoming.get("p", [])
+        if isinstance(row, dict) and row.get("id") is not None
+    }
+    if set(old_products) != set(incoming_products):
+        raise HTTPException(status_code=403, detail="Le catalogue de la boutique ne peut être créé ou supprimé depuis ce rôle.")
+    updated_products = []
+    for product_id, old_product in old_products.items():
+        product = copy.deepcopy(old_product)
+        if "q" in incoming_products[product_id]:
+            product["q"] = incoming_products[product_id]["q"]
+        updated_products.append(product)
+    result["p"] = updated_products
+
+    new_transaction_ids = set()
+    for name in ("transactions", "movements", "sa", "pu"):
+        if name == "pu" and member.role != "manager_stock":
+            continue
+        old_rows = _by_id(previous.get(name, []))
+        incoming_rows = _by_id(incoming.get(name, []))
+        combined = list(old_rows.values())
+        for key, row in incoming_rows.items():
+            if key in old_rows:
+                visible_old = _project_role_row(name, old_rows[key], member)
+                if row != visible_old:
+                    raise HTTPException(status_code=409, detail="Une donnée déjà synchronisée a été modifiée : " + name + ".")
+                continue
+            if name == "transactions":
+                transaction_type = str(row.get("type", ""))
+                if transaction_type not in allowed_types:
+                    raise HTTPException(status_code=403, detail="Cette transaction n'est pas autorisée pour votre rôle.")
+                new_transaction_ids.add(key)
+                row = copy.deepcopy(row)
+                if member.role == "cashier" and transaction_type == "sale":
+                    for line in row.get("lines", []) or []:
+                        product = old_products.get(str(line.get("productId")), {})
+                        cost = float(product.get("a", 0) or 0)
+                        line["costUnit"] = cost
+                        line["costTotal"] = cost * int(line.get("qty", 0) or 0)
+            elif name == "movements":
+                row = copy.deepcopy(row)
+                if str(row.get("transactionId", "")) not in new_transaction_ids:
+                    # A movement for an older or hidden transaction must be unchanged.
+                    old = old_rows.get(key)
+                    if old is None:
+                        raise HTTPException(status_code=403, detail="Mouvement de stock non autorisé pour ce rôle.")
+                if member.role == "cashier":
+                    tx = next((item for item in result.get("transactions", []) if str(item.get("id")) == str(row.get("transactionId"))), None)
+                    if tx:
+                        line = next((item for item in tx.get("lines", []) if str(item.get("productId")) == str(row.get("productId"))), None)
+                        if line:
+                            row["costUnit"] = line.get("costUnit", 0)
+            elif name == "sa" and member.role == "cashier":
+                row = copy.deepcopy(row)
+                product = old_products.get(str(row.get("productId")), {})
+                cost = float(product.get("a", 0) or 0)
+                row["costUnit"] = cost
+                row["costTotal"] = cost * int(row.get("q", 0) or 0)
+            combined.append(row)
+        result[name] = combined
+
+    # Keep all server-only collections and store settings. They are never replaced
+    # by the reduced snapshot sent by a cashier or stock manager.
+    result["s"] = copy.deepcopy(previous.get("s", {}))
+    return result
+
+
 def _by_id(rows):
     result = {}
     for row in rows or []:
@@ -299,13 +453,13 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
                 raise HTTPException(status_code=403, detail="La modification du catalogue est réservée à l'administrateur.")
 
     new_transactions = [row for key, row in new_tx.items() if key not in old_tx]
-    expected_delta, sale_need = {}, {}
+    expected_delta = {}
     for transaction in new_transactions:
         kind = str(transaction.get("type", ""))
         lines = transaction.get("lines") or []
         if not isinstance(lines, list):
             raise HTTPException(status_code=422, detail="Lignes de transaction invalides.")
-        if kind in ("purchase", "return", "loss", "opening", "adjustment") and not _is_admin(member):
+        if kind in ("purchase", "return", "loss", "opening", "adjustment") and not _can_manage_stock(member):
             raise HTTPException(status_code=403, detail="Les achats et ajustements de stock sont réservés à l'administrateur.")
         if kind not in ("sale", "purchase", "return", "loss", "opening", "adjustment", "receipt", "debt_payment", "debt_issue"):
             raise HTTPException(status_code=422, detail="Type de transaction inconnu : " + kind)
@@ -328,8 +482,6 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
             if expected is not None and delta != expected:
                 raise HTTPException(status_code=422, detail="Le mouvement ne correspond pas au type de transaction.")
             expected_delta[product_id] = expected_delta.get(product_id, 0) + delta
-            if kind == "sale":
-                sale_need[product_id] = sale_need.get(product_id, 0) + quantity
             if kind in ("sale", "purchase") and float(line.get("unitPrice") or 0) <= 0:
                 raise HTTPException(status_code=422, detail="Le prix unitaire doit être positif.")
 
@@ -413,54 +565,12 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
         if new_qty < 0:
             raise HTTPException(status_code=409, detail="Le stock ne peut pas devenir négatif.")
 
-    consumption = []
-    for product_id, needed in sale_need.items():
-        rows = db.query(ManageInkStockLease).filter(
-            ManageInkStockLease.store_id == store_id,
-            ManageInkStockLease.device_id == device_id,
-            ManageInkStockLease.product_id == product_id,
-            ManageInkStockLease.status == "active",
-            ManageInkStockLease.remaining_qty > 0
-        ).order_by(ManageInkStockLease.created_at.asc()).with_for_update().all()
-        remaining = needed
-        for row in rows:
-            used = min(remaining, row.remaining_qty)
-            if used:
-                consumption.append((row, used))
-                remaining -= used
-            if not remaining:
-                break
-        if remaining:
-            raise HTTPException(status_code=409, detail=f"Quota hors ligne insuffisant pour l'article {product_id} : {remaining} unité(s) manquante(s).")
-
-    consumed_by_lease = {}
-    for lease, quantity in consumption:
-        consumed_by_lease[lease.id] = consumed_by_lease.get(lease.id, 0) + quantity
-    active_reservations = db.query(ManageInkStockLease).filter(
-        ManageInkStockLease.store_id == store_id,
-        ManageInkStockLease.status == "active",
-        ManageInkStockLease.remaining_qty > 0
-    ).with_for_update().all()
-    reserved_after = {}
-    for lease in active_reservations:
-        remaining = int(lease.remaining_qty) - int(consumed_by_lease.get(lease.id, 0))
-        if remaining > 0:
-            key = str(lease.product_id)
-            reserved_after[key] = reserved_after.get(key, 0) + remaining
-    for product_id, reserved_qty in reserved_after.items():
-        server_stock_after = int(new_products.get(product_id, {}).get("q", 0) or 0)
-        if reserved_qty > server_stock_after:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Le stock de {product_id} serait inférieur aux quotas hors ligne déjà réservés ({reserved_qty} unité(s))."
-            )
-
     for name in ("sa", "pu", "rh", "ds"):
         old_rows, new_rows = _by_id(previous.get(name, [])), _by_id(incoming.get(name, []))
         for key, row in old_rows.items():
             if new_rows.get(key) != row:
                 raise HTTPException(status_code=409, detail="L'historique " + name + " a été modifié ou supprimé.")
-    return new_transactions, consumption
+    return new_transactions, []
 
 
 def _daily_backup(db, store_id, revision, raw, checksum, actor):
@@ -496,14 +606,14 @@ def sync_device(data: SyncDeviceRegister, identity: dict = Depends(current_crypt
         if row.crypt_id != identity["crypt_id"] or row.revoked_at:
             raise HTTPException(status_code=403, detail="Cet appareil est déjà utilisé ou révoqué.")
         row.device_name, row.last_seen_at = data.device_name.strip() or "Appareil", datetime.utcnow()
-        if not row.approved_at and member.role in ("owner", "admin", "manager_stock"):
+        if not row.approved_at:
             row.approved_at = datetime.utcnow()
     else:
-        trusted_role = member.role in ("owner", "admin", "manager_stock")
+        # L'appareil est lié à une identité CRYPT déjà membre actif de la boutique.
         row = ManageInkSyncDevice(
             store_id=data.store_id, device_id=data.device_id, crypt_id=identity["crypt_id"],
             device_name=data.device_name.strip() or "Appareil",
-            approved_at=datetime.utcnow() if trusted_role else None
+            approved_at=datetime.utcnow()
         )
         db.add(row)
     db.commit()
@@ -609,11 +719,11 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             results.append({"operation_id": operation.operation_id, "status": "rejected", "code": "invalid_type"})
             break
         try:
-            raw = _snapshot_json(operation.snapshot)
-            checksum = _checksum(raw)
+            request_raw = _snapshot_json(operation.snapshot)
+            request_checksum = _checksum(request_raw)
             existing = db.query(ManageInkSyncEvent).filter_by(store_id=data.store_id, event_id=operation.operation_id).first()
             if existing:
-                if existing.checksum != checksum:
+                if existing.checksum != request_checksum:
                     results.append({
                         "operation_id": operation.operation_id, "status": "conflict",
                         "code": "idempotency_key_reused",
@@ -631,7 +741,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             ).first()
             if existing:
                 db.rollback()
-                if existing.checksum != checksum:
+                if existing.checksum != request_checksum:
                     results.append({
                         "operation_id": operation.operation_id, "status": "conflict",
                         "code": "idempotency_key_reused",
@@ -645,6 +755,9 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             if state is None:
                 if operation.operation_type != "bootstrap" or operation.base_revision != 0 or not _is_admin(member):
                     raise HTTPException(status_code=409, detail="Seul l'administrateur peut initialiser la synchronisation à la révision zéro.")
+                canonical_snapshot = operation.snapshot
+                raw = _snapshot_json(canonical_snapshot)
+                checksum = _checksum(raw)
                 revision = 1
                 state = ManageInkSyncState(store_id=data.store_id, revision=revision, payload_json=_encrypt_text(raw), checksum=checksum, updated_at=datetime.utcnow())
                 db.add(state)
@@ -655,14 +768,13 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
                     results.append({"operation_id": operation.operation_id, "status": "conflict", "code": "revision_conflict", "current_revision": state.revision, "message": "Une autre caisse a synchronisé avant cet appareil."})
                     db.rollback()
                     break
-                new_transactions, consumption = _validate_transition(
-                    json.loads(_decrypt_text(state.payload_json)), operation.snapshot, member, data.store_id, data.device_id, db
+                previous_snapshot = json.loads(_decrypt_text(state.payload_json))
+                canonical_snapshot = _merge_role_snapshot(previous_snapshot, operation.snapshot, member)
+                new_transactions, _unused = _validate_transition(
+                    previous_snapshot, canonical_snapshot, member, data.store_id, data.device_id, db
                 )
-                for lease, qty in consumption:
-                    lease.remaining_qty -= qty
-                    lease.updated_at = datetime.utcnow()
-                    if lease.remaining_qty == 0:
-                        lease.status = "consumed"
+                raw = _snapshot_json(canonical_snapshot)
+                checksum = _checksum(raw)
                 revision = state.revision + 1
                 state.revision, state.payload_json, state.checksum = revision, _encrypt_text(raw), checksum
                 state.updated_at = datetime.utcnow()
@@ -676,7 +788,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             db.add(ManageInkSyncEvent(
                 store_id=data.store_id, event_id=operation.operation_id, device_id=data.device_id,
                 revision=revision, base_revision=operation.base_revision, event_type=operation.operation_type,
-                payload_json=_encrypt_text(_json(summary)), checksum=checksum, actor_crypt_id=identity["crypt_id"]
+                payload_json=_encrypt_text(_json(summary)), checksum=request_checksum, actor_crypt_id=identity["crypt_id"]
             ))
             db.flush()
             _daily_backup(db, data.store_id, revision, raw, checksum, identity["crypt_id"])
@@ -703,7 +815,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
 
 @app.get("/api/sync/pull")
 def sync_pull(store_id: str, device_id: str, cursor: int = 0, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
-    _store, _member_row = _member(db, store_id, identity)
+    _store, member = _member(db, store_id, identity)
     device = _device(db, store_id, device_id, identity)
     state = db.query(ManageInkSyncState).filter_by(store_id=store_id).first()
     if not state:
@@ -713,10 +825,13 @@ def sync_pull(store_id: str, device_id: str, cursor: int = 0, identity: dict = D
         ManageInkSyncEvent.store_id == store_id, ManageInkSyncEvent.revision > max(0, cursor)
     ).order_by(ManageInkSyncEvent.revision.asc()).limit(100).all()
     device.last_seen_at = datetime.utcnow()
+    full_snapshot = json.loads(_decrypt_text(state.payload_json))
+    role_snapshot = _project_snapshot_for_member(full_snapshot, member)
+    role_checksum = _checksum(role_snapshot)
     db.commit()
     return {
         "store_id": store_id, "initialized": True, "revision": state.revision,
-        "cursor": state.revision, "checksum": state.checksum, "snapshot": json.loads(_decrypt_text(state.payload_json)),
+        "cursor": state.revision, "checksum": role_checksum, "role": member.role, "snapshot": role_snapshot,
         "events": [{
             "event_id": event.event_id, "revision": event.revision, "device_id": event.device_id,
             "type": event.event_type, "checksum": event.checksum,
