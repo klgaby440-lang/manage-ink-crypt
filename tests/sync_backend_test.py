@@ -388,6 +388,9 @@ assert backup.revision == 3
 assert backup.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 assert json.loads(sync_api._decrypt_text(backup.payload_json)) == new_product_snapshot
 assert backup.checksum == sync_api._checksum(sync_api._decrypt_text(backup.payload_json))
+restored_backup = sync_api.sync_get_backup(backup.id, admin_identity, db)
+assert restored_backup["snapshot"] == new_product_snapshot
+assert restored_backup["revision"] == 3
 
 # Legacy plaintext sync rows are encrypted during the startup migration.
 encrypted_state.payload_json = sync_api._json(base_snapshot)

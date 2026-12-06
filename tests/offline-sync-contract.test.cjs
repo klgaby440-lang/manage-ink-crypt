@@ -18,6 +18,8 @@ assert.match(sync, /miOfflineOutboxDelete/);
 assert.match(sync, /addEventListener\("online"/);
 assert.match(sync, /addEventListener\("offline"/);
 assert.match(sync, /miSyncResolveConflict/);
+assert.match(sync, /Copie locale avant résolution du conflit/);
+assert.match(sync, /await miOfflinePut\("backups"/);
 assert.match(sw, /manageink-shell-v7/);
 assert.match(sw, /stock-navigation\.js/);
 assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
