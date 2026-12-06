@@ -263,6 +263,8 @@ MANAGEINK_ALLOWED_ORIGINS = {
     for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", MANAGEINK_PUBLIC_URL).split(",")
     if item.strip()
 }
+LLINK_SERVER_URL = os.getenv("LLINK_SERVER_URL", "https://llink-usz9.onrender.com").strip().rstrip("/")
+MANAGEINK_LLINK_SSO_SECRET = os.getenv("MANAGEINK_LLINK_SSO_SECRET", "").strip()
 
 app = FastAPI(
     title="ManageInk API Core",
@@ -403,6 +405,18 @@ class WorkspaceCreate(BaseModel):
 class WorkspaceStoreJoin(BaseModel):
     store_id: str = Field(min_length=8, max_length=64)
 
+
+class LlinkChatTurn(BaseModel):
+    role: str = Field(min_length=1, max_length=16)
+    text: str = Field(min_length=1, max_length=12000)
+
+
+class LlinkChatRequest(BaseModel):
+    store_id: str = Field(min_length=8, max_length=64)
+    message: str = Field(min_length=1, max_length=4000)
+    context: str = Field(default="", max_length=20000)
+    history: List[LlinkChatTurn] = Field(default_factory=list, max_length=12)
+
 def crypt_request(path: str, payload: dict = None, token: str = None):
     if not CRYPT_API_URL.startswith("https://"):
         raise HTTPException(status_code=503, detail="CRYPT_API_URL doit utiliser HTTPS.")
@@ -443,6 +457,89 @@ def current_crypt_identity(request: Request):
     if not isinstance(account, dict) or not account.get("crypt_id"):
         raise HTTPException(status_code=502, detail="Identité CRYPT invalide.")
     return account
+
+
+@app.post("/api/llink/chat")
+def manageink_llink_chat(
+    payload: LlinkChatRequest,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    """Relaye une demande ManageInk vers le vrai moteur Llink après contrôle boutique/employé."""
+    if len(MANAGEINK_LLINK_SSO_SECRET) < 32:
+        raise HTTPException(status_code=503, detail="La connexion sécurisée à Llink n'est pas configurée.")
+    if not LLINK_SERVER_URL.startswith("https://"):
+        raise HTTPException(status_code=503, detail="L'URL du serveur Llink doit utiliser HTTPS.")
+
+    store = db.query(ManageInkStore).filter_by(id=payload.store_id, is_active=1).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="Boutique introuvable ou inactive.")
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store.id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    allowed_roles = {"owner", "admin", "manager_stock", "cashier"}
+    if not member or member.role not in allowed_roles:
+        raise HTTPException(status_code=403, detail="Tu n'as pas accès à l'assistant de cette boutique.")
+
+    crypt_id = str(identity["crypt_id"]).strip().upper()
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    uid = "manageink_" + crypt_id.lower()
+    sso_claims = {
+        "iss": "manageink-api", "aud": "llink-api", "sub": crypt_id,
+        "uid": uid, "crypt_id": crypt_id, "store_id": store.id,
+        "role": member.role, "scope": "llink:chat",
+        "iat": now_epoch, "nbf": now_epoch, "exp": now_epoch + 180,
+        "jti": secrets.token_urlsafe(24),
+    }
+    sso_token = jwt.encode(sso_claims, MANAGEINK_LLINK_SSO_SECRET, algorithm="HS256")
+    history = [
+        {"role": turn.role, "text": turn.text}
+        for turn in payload.history[-12:]
+        if turn.role in {"user", "assistant"} and turn.text.strip()
+    ]
+    upstream_payload = {
+        "message": payload.message.strip(), "history": history,
+        "model": "gemini-3.5-flash-lite", "level": "velora", "effort": "normal",
+        "application_instructions": (
+            "Tu es l'assistant IA intégré à ManageInk, un outil de gestion commerciale. "
+            "Aide l'employé à comprendre les chiffres, surveiller les stocks et interpréter les ventes, "
+            "achats et dettes. Réponds dans la langue de la question. "
+            "N'invente jamais de données et ne demande ni ne révèle de données personnelles de clients."
+        ),
+        "context": payload.context, "mode": "chat", "source": "manageink",
+        "data_collection_consent": False,
+    }
+    upstream_request = urllib.request.Request(
+        LLINK_SERVER_URL + "/api/chat",
+        data=json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + sso_token,
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(upstream_request, timeout=75) as upstream:
+            reply = upstream.read(1_000_000).decode("utf-8", errors="replace").strip()
+    except urllib.error.HTTPError as exc:
+        try:
+            upstream_error = json.loads(exc.read(16000).decode("utf-8", errors="replace"))
+            detail = str(upstream_error.get("detail") or "La requête Llink a été refusée.")
+        except Exception:
+            detail = "Le serveur Llink a refusé la requête."
+        if exc.code in {401, 402, 403, 422, 429, 503}:
+            raise HTTPException(status_code=exc.code, detail=detail) from None
+        raise HTTPException(status_code=502, detail=detail) from None
+    except (urllib.error.URLError, TimeoutError):
+        raise HTTPException(status_code=503, detail="Le serveur Llink est momentanément inaccessible.") from None
+    except Exception:
+        raise HTTPException(status_code=502, detail="La réponse du serveur Llink est illisible.") from None
+
+    if not reply:
+        raise HTTPException(status_code=502, detail="Llink n'a retourné aucune réponse.")
+    return {"reply": reply, "model": "VELORA", "provider": "Llink"}
+
 
 @app.post("/api/identity/register", status_code=201)
 def crypt_register(data: CryptRegister, request: Request):

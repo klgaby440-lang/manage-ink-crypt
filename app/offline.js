@@ -744,12 +744,11 @@ function miUpdateNetworkStatus() {
   const host = document.getElementById("mi-network-status");
   if (!host) return;
   const offline = !navigator.onLine;
-  const localOnly = !!miActiveStore;
   host.textContent = offline
     ? "Hors ligne · données conservées ici et synchronisées au retour du réseau"
-    : (localOnly ? "Synchronisation serveur activée · copie locale conservée sur cet appareil" : "En ligne");
-  host.dataset.state = offline ? "offline" : (localOnly ? "local" : "online");
-  host.hidden = !offline && !localOnly;
+    : "";
+  host.dataset.state = offline ? "offline" : "online";
+  host.hidden = !offline;
 }
 window.addEventListener("online", miUpdateNetworkStatus);
 window.addEventListener("offline", miUpdateNetworkStatus);
