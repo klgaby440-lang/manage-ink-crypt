@@ -455,7 +455,7 @@ function miEnsureOfflineAccessPin() {
     async form => {
       const pin = String(form.get("pin") || "");
       const confirmation = String(form.get("pin_confirm") || "");
-      if (!/^\\d{4,8}$/.test(pin)) throw new Error("Le PIN doit contenir 4 à 8 chiffres.");
+      if (!/^\d{4,8}$/.test(pin)) throw new Error("Le PIN doit contenir 4 à 8 chiffres.");
       if (pin !== confirmation) throw new Error("Les deux codes PIN ne correspondent pas.");
       const persistenceRequest = miOfflineEnsurePersistence(true);
       await miOfflineSetPin(pin, miStorageKey);
