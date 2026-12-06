@@ -350,6 +350,28 @@ def _validate_transition(previous, incoming, member, store_id, device_id, db):
         if remaining:
             raise HTTPException(status_code=409, detail=f"Quota hors ligne insuffisant pour l'article {product_id} : {remaining} unité(s) manquante(s).")
 
+    consumed_by_lease = {}
+    for lease, quantity in consumption:
+        consumed_by_lease[lease.id] = consumed_by_lease.get(lease.id, 0) + quantity
+    active_reservations = db.query(ManageInkStockLease).filter(
+        ManageInkStockLease.store_id == store_id,
+        ManageInkStockLease.status == "active",
+        ManageInkStockLease.remaining_qty > 0
+    ).with_for_update().all()
+    reserved_after = {}
+    for lease in active_reservations:
+        remaining = int(lease.remaining_qty) - int(consumed_by_lease.get(lease.id, 0))
+        if remaining > 0:
+            key = str(lease.product_id)
+            reserved_after[key] = reserved_after.get(key, 0) + remaining
+    for product_id, reserved_qty in reserved_after.items():
+        server_stock_after = int(new_products.get(product_id, {}).get("q", 0) or 0)
+        if reserved_qty > server_stock_after:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Le stock de {product_id} serait inférieur aux quotas hors ligne déjà réservés ({reserved_qty} unité(s))."
+            )
+
     for name in ("sa", "pu", "rh", "ds"):
         old_rows, new_rows = _by_id(previous.get(name, [])), _by_id(incoming.get(name, []))
         for key, row in old_rows.items():
@@ -414,13 +436,20 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
         if operation.operation_type not in ("bootstrap", "snapshot"):
             results.append({"operation_id": operation.operation_id, "status": "rejected", "code": "invalid_type"})
             break
-        existing = db.query(ManageInkSyncEvent).filter_by(store_id=data.store_id, event_id=operation.operation_id).first()
-        if existing:
-            results.append({"operation_id": operation.operation_id, "status": "duplicate", "revision": existing.revision})
-            continue
         try:
             raw = _snapshot_json(operation.snapshot)
             checksum = _checksum(raw)
+            existing = db.query(ManageInkSyncEvent).filter_by(store_id=data.store_id, event_id=operation.operation_id).first()
+            if existing:
+                if existing.checksum != checksum:
+                    results.append({
+                        "operation_id": operation.operation_id, "status": "conflict",
+                        "code": "idempotency_key_reused",
+                        "message": "Cet identifiant d'opération a déjà été accepté avec un contenu différent."
+                    })
+                    break
+                results.append({"operation_id": operation.operation_id, "status": "duplicate", "revision": existing.revision})
+                continue
             if db.bind.dialect.name == "postgresql":
                 db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": data.store_id})
             # Recheck l'identifiant après le verrou : deux tentatives parallèles
@@ -430,6 +459,13 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             ).first()
             if existing:
                 db.rollback()
+                if existing.checksum != checksum:
+                    results.append({
+                        "operation_id": operation.operation_id, "status": "conflict",
+                        "code": "idempotency_key_reused",
+                        "message": "Cet identifiant d'opération a déjà été accepté avec un contenu différent."
+                    })
+                    break
                 results.append({"operation_id": operation.operation_id, "status": "duplicate", "revision": existing.revision})
                 continue
             state = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).with_for_update().first()

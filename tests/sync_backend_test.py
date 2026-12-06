@@ -109,6 +109,19 @@ replay = sync_api.sync_push(bootstrap, admin_identity, db)
 assert replay["results"][0]["status"] == "duplicate", replay
 assert db.query(sync_api.ManageInkSyncEvent).filter_by(store_id=store_id).count() == 1
 
+# An idempotency key cannot be replayed with a modified payload and mistaken for success.
+modified_bootstrap = {**base_snapshot, "p": [{**base_snapshot["p"][0], "q": 9}]}
+modified_replay = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=bootstrap_id, base_revision=0,
+        operation_type="bootstrap", snapshot=modified_bootstrap
+    )]
+), admin_identity, db)
+assert modified_replay["results"][0]["status"] == "conflict", modified_replay
+assert modified_replay["results"][0]["code"] == "idempotency_key_reused", modified_replay
+assert modified_replay["revision"] == 1
+
 # The first checkout reserves six of ten units. A second device cannot reserve
 # more than the four units remaining, even though both devices are online now.
 request_id = str(uuid.uuid4())
@@ -189,6 +202,35 @@ lease = db.query(sync_api.ManageInkStockLease).filter_by(
     store_id=store_id, device_id=admin_device, product_id="1"
 ).one()
 assert lease.remaining_qty == 4
+
+# An administrator cannot reduce global stock below another register's outstanding reservations.
+loss_id = str(uuid.uuid4())
+loss_snapshot = {
+    **sale_snapshot,
+    "p": [{**sale_snapshot["p"][0], "q": 3}],
+    "transactions": sale_snapshot["transactions"] + [{
+        "id": loss_id, "type": "loss", "lines": [{
+            "productId": 1, "productName": "Peinture", "qty": 5,
+            "unitPrice": 10, "costUnit": 10, "total": 50,
+            "delta": -5, "stockBefore": 8, "stockAfter": 3
+        }], "total": 50, "date": timestamp[:10], "time": "10:02:00", "at": timestamp
+    }],
+    "movements": sale_snapshot["movements"] + [{
+        **movement, "id": str(uuid.uuid4()), "transactionId": loss_id,
+        "qty": 5, "delta": -5, "unitPrice": 10, "total": 50,
+        "stockBefore": 8, "stockAfter": 3
+    }]
+}
+reservation_guard = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=admin_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=2,
+        operation_type="snapshot", snapshot=loss_snapshot
+    )]
+), admin_identity, db)
+assert reservation_guard["results"][0]["status"] == "conflict", reservation_guard
+assert "quotas hors ligne" in reservation_guard["results"][0]["message"]
+assert reservation_guard["revision"] == 2
 
 # Retrying the same sale after a lost network response returns the same receipt.
 sale_replay = sync_api.sync_push(sale_request, admin_identity, db)
