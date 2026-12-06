@@ -117,6 +117,7 @@ class SyncLeaseItem(BaseModel):
 class SyncLeaseAllocate(BaseModel):
     store_id: str
     device_id: str
+    target_device_id: str = ""
     request_id: str
     items: List[SyncLeaseItem]
 
@@ -420,6 +421,26 @@ def sync_device(data: SyncDeviceRegister, identity: dict = Depends(current_crypt
     return {"ok": True, "device_id": row.device_id, "role": member.role}
 
 
+@app.get("/api/sync/devices")
+def sync_list_devices(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, store_id, identity)
+    if member.role not in ("owner", "admin", "manager_stock"):
+        raise HTTPException(status_code=403, detail="La liste des caisses est réservée à l'administrateur et au gestionnaire de stock.")
+    rows = db.query(ManageInkSyncDevice).filter_by(store_id=store_id, revoked_at=None).order_by(
+        ManageInkSyncDevice.last_seen_at.desc()
+    ).all()
+    members = {
+        row.crypt_id: row for row in db.query(ManageInkStoreMember).filter_by(store_id=store_id, status="active").all()
+    }
+    return {"devices": [{
+        "device_id": row.device_id,
+        "device_name": row.device_name,
+        "member_name": members[row.crypt_id].full_name if row.crypt_id in members else "Membre inactif",
+        "role": members[row.crypt_id].role if row.crypt_id in members else "inactive",
+        "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None
+    } for row in rows if row.crypt_id in members]}
+
+
 @app.post("/api/sync/push")
 def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
     _store, member = _member(db, data.store_id, identity)
@@ -592,8 +613,20 @@ def sync_list_leases(store_id: str, device_id: str, identity: dict = Depends(cur
 
 @app.post("/api/sync/leases/allocate", status_code=201)
 def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
-    _store, _member_row = _member(db, data.store_id, identity)
+    _store, member = _member(db, data.store_id, identity)
     _device(db, data.store_id, data.device_id, identity)
+    if member.role not in ("owner", "admin", "manager_stock"):
+        raise HTTPException(status_code=403, detail="Seul l'administrateur ou le gestionnaire de stock peut attribuer les quotas.")
+    target_device_id = data.target_device_id or data.device_id
+    try:
+        uuid.UUID(target_device_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant de la caisse destinataire invalide.")
+    target_device = db.query(ManageInkSyncDevice).filter_by(
+        store_id=data.store_id, device_id=target_device_id, revoked_at=None
+    ).first()
+    if not target_device:
+        raise HTTPException(status_code=404, detail="La caisse destinataire n'est pas enregistrée ou a été révoquée.")
     try:
         uuid.UUID(data.request_id)
     except (ValueError, TypeError, AttributeError):
@@ -612,8 +645,8 @@ def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(curre
         requested[key] = requested.get(key, 0) + item.quantity
     existing = db.query(ManageInkStockLease).filter_by(store_id=data.store_id, request_id=data.request_id).all()
     if existing:
-        if any(row.device_id != data.device_id for row in existing):
-            raise HTTPException(status_code=409, detail="Cette demande de quota appartient à un autre appareil.")
+        if any(row.device_id != target_device_id for row in existing):
+            raise HTTPException(status_code=409, detail="Cette demande de quota appartient à une autre caisse.")
         # Un même identifiant de demande doit toujours désigner exactement
         # les mêmes articles et quantités, même après consommation partielle.
         existing_request = {str(row.product_id): int(row.allocated_qty) for row in existing}
@@ -641,7 +674,7 @@ def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(curre
             raise HTTPException(status_code=409, detail=f"Quota insuffisant pour {product.get('n', product_id)} : {available} unité(s) disponibles.")
         leases.append(ManageInkStockLease(
             id=str(uuid.uuid5(uuid.UUID(data.request_id), product_id)),
-            store_id=data.store_id, device_id=data.device_id, product_id=product_id,
+            store_id=data.store_id, device_id=target_device_id, product_id=product_id,
             request_id=data.request_id, allocated_qty=quantity, remaining_qty=quantity, status="active"
         ))
     db.add_all(leases)

@@ -8,6 +8,8 @@
   var pushAgain = false;
   var suppressQueue = false;
   var originalPersist = null;
+  var registeredDevices = [];
+  var devicesRefreshedAt = 0;
 
   function storeId() { return window.MANAGEINK_ACTIVE_STORE && window.MANAGEINK_ACTIVE_STORE.id || ""; }
   function ctxKey() { return typeof miStorageKey === "string" ? miStorageKey : ""; }
@@ -18,6 +20,10 @@
   function admin() {
     var role = String(window.MANAGEINK_ACTIVE_STORE && window.MANAGEINK_ACTIVE_STORE.role || "").toLowerCase();
     return role === "admin" || role === "owner";
+  }
+  function canManageStock() {
+    var role = String(window.MANAGEINK_ACTIVE_STORE && window.MANAGEINK_ACTIVE_STORE.role || "").toLowerCase();
+    return role === "admin" || role === "owner" || role === "manager_stock";
   }
   function setStatus(message) {
     var el = document.getElementById("mi-sync-status");
@@ -142,6 +148,14 @@
     state.available = result.available || [];
     await writeState(state);
     return result;
+  }
+  async function refreshRegisteredDevices(force) {
+    if (!navigator.onLine || !canManageStock()) return registeredDevices;
+    if (!force && now() - devicesRefreshedAt < 30000) return registeredDevices;
+    var result = await request("/api/sync/devices?store_id=" + encodeURIComponent(storeId()), "GET");
+    registeredDevices = result.devices || [];
+    devicesRefreshedAt = now();
+    return registeredDevices;
   }
   async function queueSnapshot(snapshot, state, forcedType) {
     var outgoingSnapshot = serverSnapshot(snapshot);
@@ -544,6 +558,7 @@
       if (syncReady && (await listOutbox()).length) await miSyncPush();
       state = await readState();
       if (state.initialized && !state.conflict && !(await listOutbox()).length) await refreshLeases(state);
+      if (canManageStock()) await refreshRegisteredDevices(true).catch(function () {});
     } catch (error) {
       syncReady = !!state.initialized || !!storeId();
       setStatus("Mode local conservé · serveur indisponible : " + (error.message || "erreur réseau"));
@@ -638,12 +653,16 @@
   };
 
   window.miSyncAllocateFromForm = async function () {
+    if (!canManageStock()) return toast("Seul l'administrateur ou le gestionnaire de stock peut attribuer les quotas.");
     if (!navigator.onLine) return toast("La caisse doit être connectée pour demander une réserve.");
     var state = await readState();
     if ((await listOutbox()).length && !(await miSyncPush())) {
       return toast("Synchronise ou résous les opérations en attente d'abord.");
     }
     state = await readState();
+    var targetSelect = document.getElementById("mi-sync-target-device");
+    var targetDeviceId = targetSelect && targetSelect.value;
+    if (!targetDeviceId) return toast("Sélectionne une caisse destinataire.");
     var items = (D.p || []).map(function (product) {
       var input = document.getElementById("mi-sync-qty-" + product.id);
       return { product_id: String(product.id), quantity: Number(input && input.value || 0) };
@@ -651,13 +670,25 @@
     if (!items.length) return toast("Saisis au moins une quantité à réserver.");
     try {
       await request("/api/sync/leases/allocate", "POST", {
-        store_id: storeId(), device_id: state.deviceId, request_id: makeId(), items: items
+        store_id: storeId(), device_id: state.deviceId,
+        target_device_id: targetDeviceId, request_id: makeId(), items: items
       });
-      await refreshDeviceLeases(state);
+      if (targetDeviceId === state.deviceId) await refreshDeviceLeases(state);
+      await refreshRegisteredDevices(true);
       renderStatus();
       draw();
-      toast("Stock réservé à cette caisse.");
+      toast("Quota attribué à la caisse sélectionnée.");
     } catch (error) { toast(error.message || "Attribution impossible."); }
+  };
+
+  window.miSyncRefreshDevices = async function () {
+    if (!canManageStock()) return toast("Accès réservé à l'administrateur et au gestionnaire de stock.");
+    if (!navigator.onLine) return toast("Connecte-toi pour actualiser la liste des caisses.");
+    try {
+      await refreshRegisteredDevices(true);
+      renderStatus();
+      toast(registeredDevices.length + " caisse(s) enregistrée(s).");
+    } catch (error) { toast(error.message || "Liste des caisses indisponible."); }
   };
 
   window.miSyncReleaseOwnLeases = async function () {
@@ -704,6 +735,7 @@
     var el = document.getElementById("mi-sync-status");
     if (!el || !ctxKey()) return;
     try {
+      if (canManageStock()) await refreshRegisteredDevices(false).catch(function () {});
       var state = await readState();
       var pending = await listOutbox();
       var reserved = (state.leases || []).reduce(function (sum, row) {
@@ -717,8 +749,22 @@
             " opération(s) en attente · " + reserved + " unité(s) réservée(s) à cette caisse.");
       var actions = document.getElementById("mi-sync-conflict-actions");
       if (actions) actions.style.display = state.conflict && state.conflict.remoteSnapshot ? "flex" : "none";
+      var deviceSelect = document.getElementById("mi-sync-target-device");
+      if (deviceSelect && canManageStock()) {
+        var previousTarget = deviceSelect.value;
+        deviceSelect.innerHTML = registeredDevices.map(function (device) {
+          var title = (device.member_name || "Membre") + " — " + (device.device_name || "Appareil") +
+            " · " + (device.role || "membre");
+          return '<option value="' + escapeHtml(device.device_id) + '">' + escapeHtml(title) + '</option>';
+        }).join("") || '<option value="">Aucune caisse enregistrée</option>';
+        if (registeredDevices.some(function (device) { return device.device_id === previousTarget; })) {
+          deviceSelect.value = previousTarget;
+        } else if (state.deviceId && registeredDevices.some(function (device) { return device.device_id === state.deviceId; })) {
+          deviceSelect.value = state.deviceId;
+        }
+      }
       var fields = document.getElementById("mi-sync-lease-fields");
-      if (fields) {
+      if (fields && canManageStock()) {
         fields.innerHTML = (D.p || []).filter(function (p) { return p.active !== false; }).map(function (p) {
           var own = (state.leases || []).filter(function (x) { return String(x.product_id) === String(p.id); })
             .reduce(function (sum, x) { return sum + Number(x.remaining_qty || 0); }, 0);
@@ -750,11 +796,16 @@
       '<p style="width:100%;color:var(--bad)">Conflit détecté. Les opérations locales ne sont pas supprimées.</p>' +
       '<button class="b" type="button" onclick="miSyncResolveConflict(&quot;merge&quot;)">Fusionner les historiques</button>' +
       '<button class="b bad" type="button" onclick="miSyncResolveConflict(&quot;remote&quot;)">Remplacer par le serveur (copie locale conservée)</button></div></div>' +
-      '<div class="sn">Réserve de stock de cette caisse</div>' +
+      '<div class="sn">Réserves de stock par caisse</div>' +
       '<div class="cd" style="display:grid;gap:8px">' +
-      '<p class="mut">Attribue une quantité précise à cette caisse avant son passage hors ligne. Une unité attribuée ici n’est pas attribuable à une autre caisse.</p>' +
-      '<div id="mi-sync-lease-fields"></div>' +
-      '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Réserver les quantités saisies</button></div>';
+      '<p class="mut">Les quotas sont réservés sur le stock commun du serveur. Une même unité ne peut pas être attribuée à deux caisses.</p>' +
+      (canManageStock()
+        ? '<label>Caisse destinataire<select id="mi-sync-target-device" style="margin-top:5px"><option value="">Chargement des caisses…</option></select></label>' +
+          '<button class="b" type="button" onclick="miSyncRefreshDevices()">Actualiser les caisses</button>' +
+          '<div id="mi-sync-lease-fields"></div>' +
+          '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Attribuer le quota à cette caisse</button>'
+        : '<p class="mut">Les quotas de cette caisse sont attribués par l’administrateur ou le gestionnaire de stock. Tu peux libérer ici le quota inutilisé de cette caisse.</p>') +
+      '</div>';
     setTimeout(renderStatus, 0);
     return html
   };

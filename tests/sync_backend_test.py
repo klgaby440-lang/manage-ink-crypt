@@ -20,6 +20,7 @@ registered_routes = {
 }
 for expected_route in (
     ("POST", "/api/sync/device"),
+    ("GET", "/api/sync/devices"),
     ("POST", "/api/sync/push"),
     ("GET", "/api/sync/pull"),
     ("GET", "/api/sync/leases"),
@@ -38,8 +39,10 @@ db = Session()
 
 store_id = str(uuid.uuid4())
 admin_id = "INK_SYNC_ADMIN"
+manager_id = "INK_SYNC_MANAGER"
 cashier_id = "INK_SYNC_CASHIER"
 admin_device = str(uuid.uuid4())
+manager_device = str(uuid.uuid4())
 cashier_device = str(uuid.uuid4())
 
 store = main.ManageInkStore(
@@ -59,6 +62,14 @@ admin_member = main.ManageInkStoreMember(
     role="admin",
     status="active",
 )
+manager_member = main.ManageInkStoreMember(
+    store_id=store_id,
+    crypt_id=manager_id,
+    email="manager@example.test",
+    full_name="Gestionnaire test",
+    role="manager_stock",
+    status="active",
+)
 cashier_member = main.ManageInkStoreMember(
     store_id=store_id,
     crypt_id=cashier_id,
@@ -67,15 +78,19 @@ cashier_member = main.ManageInkStoreMember(
     role="cashier",
     status="active",
 )
-db.add_all([admin_member, cashier_member])
+db.add_all([admin_member, manager_member, cashier_member])
 db.commit()
 
 admin_identity = {"crypt_id": admin_id, "email": "admin@example.test"}
+manager_identity = {"crypt_id": manager_id, "email": "manager@example.test"}
 cashier_identity = {"crypt_id": cashier_id, "email": "cashier@example.test"}
 
 sync_api.sync_device(sync_api.SyncDeviceRegister(
     store_id=store_id, device_id=admin_device, device_name="Caisse admin"
 ), admin_identity, db)
+sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=manager_device, device_name="Poste gestionnaire"
+), manager_identity, db)
 sync_api.sync_device(sync_api.SyncDeviceRegister(
     store_id=store_id, device_id=cashier_device, device_name="Caisse 2"
 ), cashier_identity, db)
@@ -149,14 +164,38 @@ except HTTPException as exc:
 
 try:
     sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
-        store_id=store_id, device_id=cashier_device,
+        store_id=store_id, device_id=manager_device, target_device_id=cashier_device,
         request_id=str(uuid.uuid4()),
         items=[sync_api.SyncLeaseItem(product_id="1", quantity=5)]
-    ), cashier_identity, db)
-    raise AssertionError("The second checkout was allowed to reserve oversold stock.")
+    ), manager_identity, db)
+    raise AssertionError("The manager was allowed to reserve more than the available stock.")
 except HTTPException as exc:
     assert exc.status_code == 409
     db.rollback()
+
+# A cashier cannot reserve stock for their own device or starve another checkout.
+try:
+    sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+        store_id=store_id, device_id=cashier_device,
+        request_id=str(uuid.uuid4()),
+        items=[sync_api.SyncLeaseItem(product_id="1", quantity=1)]
+    ), cashier_identity, db)
+    raise AssertionError("A cashier was allowed to allocate stock.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
+
+# The manager can assign the remaining four units to the cashier's registered device.
+cashier_quota_request = str(uuid.uuid4())
+cashier_allocation = sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+    store_id=store_id, device_id=manager_device, target_device_id=cashier_device,
+    request_id=cashier_quota_request,
+    items=[sync_api.SyncLeaseItem(product_id="1", quantity=4)]
+), manager_identity, db)
+assert cashier_allocation["leases"][0]["allocated_qty"] == 4
+assert cashier_allocation["leases"][0]["product_id"] == "1"
+listed_devices = sync_api.sync_list_devices(store_id, manager_identity, db)
+assert {row["device_id"] for row in listed_devices["devices"]} == {admin_device, manager_device, cashier_device}
 
 timestamp = datetime.now(timezone.utc).isoformat()
 sale_id = str(uuid.uuid4())
