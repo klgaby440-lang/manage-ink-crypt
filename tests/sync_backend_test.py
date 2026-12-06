@@ -383,22 +383,19 @@ cashier_purchase_line = {
     "unitPrice": 12, "costUnit": 10, "total": 12,
     "delta": 1, "stockBefore": 9, "stockAfter": 10
 }
+cashier_member = sync_api._member(db, store_id, cashier_identity)[1]
+cashier_base_snapshot = sync_api._project_snapshot_for_member(manager_purchase_snapshot, cashier_member)
 cashier_purchase_snapshot = {
-    **manager_purchase_snapshot,
-    "p": [{**manager_purchase_snapshot["p"][0], "q": 10}],
-    "transactions": manager_purchase_snapshot["transactions"] + [{
+    **cashier_base_snapshot,
+    "p": [{**cashier_base_snapshot["p"][0], "q": 10}],
+    "transactions": cashier_base_snapshot["transactions"] + [{
         "id": cashier_purchase_id, "type": "purchase", "lines": [cashier_purchase_line],
         "total": 12, "date": timestamp[:10], "time": "10:06:00", "at": timestamp
     }],
-    "movements": manager_purchase_snapshot["movements"] + [{
+    "movements": cashier_base_snapshot["movements"] + [{
         **movement, "id": str(uuid.uuid4()), "transactionId": cashier_purchase_id,
         "qty": 1, "delta": 1, "unitPrice": 12, "total": 12,
         "stockBefore": 9, "stockAfter": 10
-    }],
-    "pu": manager_purchase_snapshot["pu"] + [{
-        "id": str(uuid.uuid4()), "transactionId": cashier_purchase_id, "productId": 1,
-        "n": "Peinture", "q": 1, "unitPrice": 12, "t": 12,
-        "d": timestamp[:10], "h": "10:06:00"
     }]
 }
 cashier_purchase = sync_api.sync_push(sync_api.SyncPushRequest(
