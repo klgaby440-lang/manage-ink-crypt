@@ -126,12 +126,14 @@ class ManageInkStoreMessage(Base):
     __tablename__ = "manageink_store_messages"
     __table_args__ = (
         Index("ix_manageink_store_messages_store_id_id", "store_id", "id"),
+        Index("ix_manageink_store_messages_recipient_id", "store_id", "recipient_crypt_id", "id"),
     )
     id = Column(Integer, primary_key=True, autoincrement=True)
     store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False)
     sender_crypt_id = Column(String(68), nullable=False)
     sender_name = Column(String(120), nullable=False)
     sender_role = Column(String(32), nullable=False)
+    recipient_crypt_id = Column(String(68), nullable=True)
     body_encrypted = Column(Text, nullable=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -172,7 +174,7 @@ class ManageInkSchemaMigration(Base):
     applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 
 # Initialisation des tables PostgreSQL
@@ -196,6 +198,18 @@ def initialize_database():
                 "WHERE revoked_at IS NULL AND approved_at IS NULL"
             ))
         print("ManageInk : approbation des appareils migrée · appareils existants conservés.", flush=True)
+    message_columns = {column["name"] for column in inspect(engine).get_columns("manageink_store_messages")}
+    if "recipient_crypt_id" not in message_columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE manageink_store_messages ADD COLUMN recipient_crypt_id VARCHAR(68) NULL"
+            ))
+        print("ManageInk : colonne des destinataires privés ajoutée · messages existants conservés.", flush=True)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_manageink_store_messages_recipient_id "
+            "ON manageink_store_messages (store_id, recipient_crypt_id, id)"
+        ))
     db = SessionLocal()
     try:
         marker = db.query(ManageInkSchemaMigration).filter_by(version=CURRENT_SCHEMA_VERSION).first()
@@ -370,6 +384,7 @@ CRYPT_COOKIE_NAME = "crypt_session"
 MANAGEINK_COOKIE_NAME = "manageink_session"
 MANAGEINK_CSRF_COOKIE = "manageink_csrf"
 MANAGEINK_CSRF_HEADER = "x-manageink-csrf"
+MANAGEINK_SESSION_MAX_AGE = 60 * 60 * 24 * 30
 def _validate_request_origin(request: Request, require_csrf: bool = False):
     origin = request.headers.get("origin", "").rstrip("/")
     referer = request.headers.get("referer", "")
@@ -415,6 +430,7 @@ class StoreMemberRoleUpdate(BaseModel):
 
 class StoreMessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    recipient_crypt_id: Optional[str] = Field(default=None, max_length=68)
 
 class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
@@ -572,6 +588,23 @@ def _active_store_member(store_id: str, identity: dict, db: Session):
     return store, member
 
 
+@app.get("/api/stores/{store_id}/staff")
+def list_store_staff(
+    store_id: str,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    _active_store_member(store_id, identity, db)
+    rows = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, status="active"
+    ).order_by(ManageInkStoreMember.full_name.asc()).all()
+    return {"staff": [{
+        "crypt_id": row.crypt_id,
+        "full_name": row.full_name or row.email or "Employé",
+        "role": row.role,
+    } for row in rows if row.crypt_id != identity["crypt_id"]]}
+
+
 @app.get("/api/stores/{store_id}/messages")
 def list_store_messages(
     store_id: str,
@@ -582,8 +615,13 @@ def list_store_messages(
 ):
     _active_store_member(store_id, identity, db)
     limit = max(1, min(int(limit), 100))
+    crypt_id = identity["crypt_id"]
     query = db.query(ManageInkStoreMessage).filter(
         ManageInkStoreMessage.store_id == store_id
+    ).filter(
+        ManageInkStoreMessage.recipient_crypt_id.is_(None)
+        | (ManageInkStoreMessage.sender_crypt_id == crypt_id)
+        | (ManageInkStoreMessage.recipient_crypt_id == crypt_id)
     )
     if after_id > 0:
         rows = query.filter(ManageInkStoreMessage.id > after_id).order_by(
@@ -600,6 +638,7 @@ def list_store_messages(
         "sender_crypt_id": row.sender_crypt_id,
         "sender_name": row.sender_name,
         "sender_role": row.sender_role,
+        "recipient_crypt_id": row.recipient_crypt_id,
         "text": _decrypt_text(row.body_encrypted),
         "created_at": row.created_at.isoformat() + "Z",
     } for row in rows]}
@@ -616,12 +655,24 @@ def create_store_message(
     text_value = data.text.strip()
     if not text_value:
         raise HTTPException(status_code=422, detail="Le message ne peut pas être vide.")
+    recipient_crypt_id = (data.recipient_crypt_id or "").strip() or None
+    if recipient_crypt_id:
+        if recipient_crypt_id == identity["crypt_id"]:
+            raise HTTPException(status_code=422, detail="Choisissez un autre employé comme destinataire.")
+        recipient = db.query(ManageInkStoreMember).filter_by(
+            store_id=store_id,
+            crypt_id=recipient_crypt_id,
+            status="active",
+        ).first()
+        if not recipient:
+            raise HTTPException(status_code=404, detail="Cet employé n'est pas un membre actif de cette boutique.")
     from sync_api import _encrypt_text
     row = ManageInkStoreMessage(
         store_id=store_id,
         sender_crypt_id=identity["crypt_id"],
         sender_name=member.full_name or member.email or "Employé",
         sender_role=member.role,
+        recipient_crypt_id=recipient_crypt_id,
         body_encrypted=_encrypt_text(text_value),
     )
     db.add(row)
@@ -633,6 +684,7 @@ def create_store_message(
             "sender_crypt_id": row.sender_crypt_id,
             "sender_name": row.sender_name,
             "sender_role": row.sender_role,
+            "recipient_crypt_id": row.recipient_crypt_id,
             "text": text_value,
             "created_at": row.created_at.isoformat() + "Z",
         }
@@ -661,11 +713,11 @@ def crypt_login(data: CryptLogin, response: Response, request: Request):
         raise HTTPException(status_code=502, detail="CRYPT n'a pas fourni de session.")
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
-        MANAGEINK_COOKIE_NAME, morsel.value, max_age=86400,
+        MANAGEINK_COOKIE_NAME, morsel.value, max_age=MANAGEINK_SESSION_MAX_AGE,
         httponly=True, secure=True, samesite="lax", path="/"
     )
     response.set_cookie(
-        MANAGEINK_CSRF_COOKIE, csrf_token, max_age=86400,
+        MANAGEINK_CSRF_COOKIE, csrf_token, max_age=MANAGEINK_SESSION_MAX_AGE,
         httponly=False, secure=True, samesite="lax", path="/"
     )
     return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
