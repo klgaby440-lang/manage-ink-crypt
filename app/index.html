@@ -496,7 +496,6 @@ function miLoadChatHistory(){
   if(chat.length||!Array.isArray(D.ch))return;
   chat=D.ch.slice(0,20).reverse().flatMap(function(row){return [["u",String(row.q||"")],["a",String(row.a||"")]]}).slice(-40);
 }
-let miLlinkBusy=false;
 V.tools0=()=>{
   miLoadChatHistory();
   return `<div class="cd" style="height:calc(100% - 80px);min-height:260px"><div class="ms" id="ms">${chat.map(c=>`<div class="mg ${c[0]}">${c[0]=='u'?'':'<small>Llink IA · VELORA</small>'}<div>${miChatHtml(c[1])}</div></div>`).join('')||'<p class="em">Posez une question sur votre boutique : stock, ventes, dettes…</p>'}</div></div><div class="chp">${['Produits en rupture','Mes ventes','Mes dettes','Ma marge','Produit le plus vendu'].map(q=>`<button class="b" onclick="qk('${q}')">${q}</button>`).join('')}${chat.length?`<button class="b bad" onclick="chat=[];D.ch=[];save();draw()">Effacer</button>`:''}</div><div class="mi-llink-state" id="mi-llink-state" role="status" aria-live="polite">${miLlinkBusy?'Llink réfléchit…':''}</div><div class="cb"><input id="ci" placeholder="Posez une question à Llink IA…" autocomplete="off" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();say(event)}"><button id="mi-llink-send" class="b pr rd" type="button" aria-label="Envoyer à Llink" onclick="say(event)" ${miLlinkBusy?'disabled':''}>${ic('send')}</button></div>`;
