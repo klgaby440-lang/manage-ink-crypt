@@ -872,9 +872,6 @@
     } catch (_) {}
   }
 
-    } catch (_) {}
-  }
-
   var originalSet0 = V.set0;
   V.set0 = function () {
     var html = originalSet0() +
