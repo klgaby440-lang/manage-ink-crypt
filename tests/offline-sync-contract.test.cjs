@@ -45,7 +45,7 @@ assert.doesNotMatch(sync, /Quota hors ligne insuffisant|miSyncRefreshLeases|miSy
 assert.match(index, /Montant total de la vente/);
 assert.match(index, /async function miSaleSaveTotal/);
 assert.ok(index.includes("await window.miOfflinePersistNow()"));
-assert.equal((sync.match(/async function persistAndQueue\\(\\)/g) || []).length, 1);
+assert.equal((sync.split("async function persistAndQueue()").length - 1), 1);
 assert.doesNotMatch(sync, /prepareBeforePersist|chargeLocalSales|Quota hors ligne insuffisant|Résous le conflit de synchronisation avant d'enregistrer/);
 assert.match(index, /async function miSaleSaveTotal/);
 assert.equal(/\b(?:alert|confirm|prompt)\s*\(/.test(index), false);
