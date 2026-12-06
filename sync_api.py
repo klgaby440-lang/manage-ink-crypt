@@ -578,6 +578,11 @@ def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(curre
     if existing:
         if any(row.device_id != data.device_id for row in existing):
             raise HTTPException(status_code=409, detail="Cette demande de quota appartient à un autre appareil.")
+        # Un même identifiant de demande doit toujours désigner exactement
+        # les mêmes articles et quantités, même après consommation partielle.
+        existing_request = {str(row.product_id): int(row.allocated_qty) for row in existing}
+        if existing_request != requested:
+            raise HTTPException(status_code=409, detail="Cet identifiant de demande a déjà été utilisé avec d'autres quantités.")
         return {"request_id": data.request_id, "idempotent_replay": True, "leases": [{
             "id": row.id, "product_id": row.product_id, "allocated_qty": row.allocated_qty,
             "remaining_qty": row.remaining_qty, "status": row.status

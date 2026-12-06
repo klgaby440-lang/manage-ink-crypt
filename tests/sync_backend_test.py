@@ -123,6 +123,17 @@ allocation_replay = sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
 ), admin_identity, db)
 assert allocation_replay["idempotent_replay"] is True
 
+# Reusing the same request ID with different quantities is not an idempotent retry.
+try:
+    sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
+        store_id=store_id, device_id=admin_device, request_id=request_id,
+        items=[sync_api.SyncLeaseItem(product_id="1", quantity=5)]
+    ), admin_identity, db)
+    raise AssertionError("A reused quota request ID accepted different quantities.")
+except HTTPException as exc:
+    assert exc.status_code == 409
+    db.rollback()
+
 try:
     sync_api.sync_allocate_leases(sync_api.SyncLeaseAllocate(
         store_id=store_id, device_id=cashier_device,

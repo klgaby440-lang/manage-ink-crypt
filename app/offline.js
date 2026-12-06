@@ -519,7 +519,7 @@ V.set0 = function() {
     <div class="cd" style="display:grid;gap:8px">
       <div class="rw"><span class="mut">Stockage principal</span><b>IndexedDB</b></div>
       <div class="rw"><span class="mut">Connexion</span><b>${network}</b></div>
-      <div class="rw"><span class="mut">Synchronisation serveur</span><b>À configurer à l'étape 4</b></div>
+      <div class="rw"><span class="mut">Synchronisation serveur</span><b>Voir la section de synchronisation ci-dessous</b></div>
       <div class="rw"><span class="mut">Sauvegarde automatique</span><b>Une fois par jour</b></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="b" type="button" onclick="miSettingsMakeBackup()">Créer une sauvegarde maintenant</button>
