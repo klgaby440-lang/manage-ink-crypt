@@ -467,17 +467,79 @@ function rview(i){const r=D.rh[i];if(!r)return;$('#dg').innerHTML=`<h3>${r.ref||
 function rre(i){const r=D.rh[i];if(!r)return;$('#pv').textContent=rtxt(r);print()}
 function rdel(i){if(!confirm('Supprimer ce reçu de l’historique ?'))return;D.rh.splice(i,1);save();rdr()}
 /* ---- Outils & IA ---- */
-V.tools0=()=>`<div class="cd" style="height:calc(100% - 58px);min-height:260px"><div class="ms" id="ms">${chat.map(c=>`<div class="mg ${c[0]}">${c[0]=='u'?'':'<small>Llink IA</small>'}${c[1]}</div>`).join('')||'<p class="em">Posez une question sur votre boutique : stock, ventes, dettes…</p>'}</div></div><div class="chp">${['Produits en rupture','Mes ventes','Mes dettes','Ma marge','Produit le plus vendu'].map(q=>`<button class="b" onclick="qk('${q}')">${q}</button>`).join('')}${chat.length?`<button class="b bad" onclick="chat=[];draw()">Effacer</button>`:''}</div><form class="cb" onsubmit="return say(event)"><input id="ci" placeholder="Posez une question à Llink IA…" autocomplete="off"><button class="b pr rd" aria-label="Envoyer">${ic('send')}</button></form>`;
-function ai(q){q=q.toLowerCase();const L=a=>a.map((p,i)=>`${i+1}. ${p.n} (${p.q})`).join('<br>'),low=D.p.filter(p=>p.q<=p.t);
-if(/presque|critique|rupture|fini|manque/.test(q))return low.length?`Produits à réapprovisionner :<br>${L(low)}`:`Aucun produit en rupture ou sous le seuil critique chez ${D.s.shop}. Tout va bien pour l’instant.`;
-if(/plus vendu|meilleur|top/.test(q)){const m={};D.sa.forEach(s=>m[s.n]=(m[s.n]||0)+s.q);const e=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];return e?`Votre produit le plus vendu est ${e[0]} (${e[1]} unité(s)).`:'Aucune vente enregistrée pour le moment.'}
-if(/stock|produit/.test(q))return`Vous avez ${D.p.length} produit(s) en stock chez ${D.s.shop} :<br>${L(D.p)}`;
-if(/vente|vendu|chiffre/.test(q))return`Total des ventes : ${fm(sum(D.sa))} sur ${D.sa.length} opération(s).`;
-if(/dette|créance/.test(q))return`Dettes à recouvrer : ${fm(sum(D.db.map(d=>({t:d.m}))))} pour ${D.db.length} client(s).`;
-if(/bénéf|benef|marge|profit/.test(q))return`Ventes moins achats : ${fm(sum(D.sa)-sum(D.pu))}.`;
-return'Je peux vous renseigner sur le stock, les produits à réapprovisionner, les ventes, les dettes et la marge.'}
-function qk(q){$('#ci').value=q;say({preventDefault(){}})}
-function say(e){e.preventDefault();const v=$('#ci').value.trim();if(!v)return false;const r=ai(v),[d0,h0]=now();chat.push(['u',v],['a',r]);D.ch=[{q:v,a:r,d:d0,h:h0},...(D.ch||[])].slice(0,200);save();draw();$('#ci').focus();return false}
+function miChatHtml(value){return esc(String(value==null?"":value)).replace(/\\r\\n?/g,"\\n").replace(/\\n/g,"<br>")}
+function miLoadChatHistory(){
+  if(chat.length||!Array.isArray(D.ch))return;
+  chat=D.ch.slice(0,20).reverse().flatMap(function(row){
+    return [["u",String(row.q||"")],["a",String(row.a||"")]];
+  }).slice(-40);
+}
+let miLlinkBusy=false;
+V.tools0=()=>{
+  miLoadChatHistory();
+  return `<div class="cd" style="height:calc(100% - 58px);min-height:260px"><div class="ms" id="ms">${chat.map(c=>`<div class="mg ${c[0]}">${c[0]=='u'?'':'<small>Llink IA · VELORA</small>'}<div>${miChatHtml(c[1])}</div></div>`).join('')||'<p class="em">Posez une question sur votre boutique : stock, ventes, dettes…</p>'}</div></div><div class="chp">${['Produits en rupture','Mes ventes','Mes dettes','Ma marge','Produit le plus vendu'].map(q=>`<button class="b" onclick="qk('${q}')">${q}</button>`).join('')}${chat.length?`<button class="b bad" onclick="chat=[];D.ch=[];save();draw()">Effacer</button>`:''}</div><form class="cb" onsubmit="return say(event)"><input id="ci" placeholder="Posez une question à Llink IA…" autocomplete="off"><button class="b pr rd" aria-label="Envoyer">${ic('send')}</button></form>`;
+};
+function miLlinkContext(){
+  const products=Array.isArray(D.p)?D.p:[];
+  const sales=Array.isArray(D.sa)?D.sa:[];
+  const purchases=Array.isArray(D.pu)?D.pu:[];
+  const debts=Array.isArray(D.db)?D.db:[];
+  return JSON.stringify({
+    boutique:{nom:String(D.s&&D.s.shop||""),devise:String(D.s&&D.s.cur||"")},
+    inventaire:{nombre_produits:products.length,produits:products.slice(0,80).map(function(p){
+      return {nom:String(p.n||"").slice(0,100),quantite:Number(p.q||0),seuil_critique:Number(p.t||0),prix_achat:Number(p.a||0),prix_vente:Number(p.v||0)};
+    })},
+    ventes:{nombre_operations:sales.length,total:Number(sum(sales)||0)},
+    achats:{nombre_operations:purchases.length,total:Number(sum(purchases)||0)},
+    dettes:{nombre_clients:debts.length,total_restant:Number(debts.reduce(function(total,d){return total+Number(d.m||0)},0))}
+  });
+}
+function miCsrfHeader(){
+  const item=document.cookie.split(";").map(function(v){return v.trim()}).find(function(v){return v.indexOf("manageink_csrf=")===0});
+  return item?decodeURIComponent(item.slice("manageink_csrf=".length)):"";
+}
+function qk(q){const input=$('#ci');if(input)input.value=q;say({preventDefault:function(){}})}
+async function say(e){
+  if(e&&typeof e.preventDefault==="function")e.preventDefault();
+  const input=$('#ci'),value=input?input.value.trim():"";
+  if(!value||miLlinkBusy)return false;
+  if(!navigator.onLine){toast("Llink nécessite une connexion Internet.");return false}
+  const activeStore=window.MANAGEINK_ACTIVE_STORE;
+  if(!activeStore||!activeStore.id){toast("Sélectionnez une boutique avant d'utiliser Llink.");return false}
+  const history=chat.slice(-12).map(function(turn){
+    return {role:turn[0]==="u"?"user":"assistant",text:String(turn[1]||"").slice(0,12000)};
+  }).filter(function(turn){return turn.text.trim().length>0});
+  chat.push(["u",value],["a","Llink réfléchit…"]);
+  const answerIndex=chat.length-1;
+  const today=now();
+  miLlinkBusy=true;
+  draw();
+  try{
+    const response=await fetch("/api/llink/chat",{
+      method:"POST",
+      credentials:"same-origin",
+      headers:{"Content-Type":"application/json","X-ManageInk-CSRF":miCsrfHeader()},
+      body:JSON.stringify({store_id:activeStore.id,message:value,history:history,context:miLlinkContext()})
+    });
+    const result=await response.json().catch(function(){return {}});
+    if(!response.ok)throw new Error(result.detail||"Le serveur Llink a refusé la demande.");
+    const reply=String(result.reply||"").trim();
+    if(!reply)throw new Error("Llink n'a retourné aucune réponse.");
+    chat[answerIndex][1]=reply;
+    D.ch=[{q:value,a:reply,d:today[0],h:today[1]},...(D.ch||[])].slice(0,200);
+    save();
+  }catch(error){
+    const message=String(error&&error.message||"Erreur de connexion à Llink.");
+    chat[answerIndex][1]="Llink est indisponible : "+message;
+    toast(message);
+  }finally{
+    miLlinkBusy=false;
+    draw();
+    const nextInput=$('#ci');
+    if(nextInput)nextInput.focus();
+  }
+  return false;
+}
 V.tools1=()=>`<div class="ca"><div class="dp" id="dp">${calc||'0'}</div>${['C','(',')','/','7','8','9','*','4','5','6','-','1','2','3','+','0','.','⌫','='].map(k=>`<button class="b ${k=='='?'pr':k=='C'?'bad':''}" onclick="key('${k}')">${k}</button>`).join('')}<button class="b" style="grid-column:span 2" onclick="key('%')">÷ 100 (%)</button><button class="b" onclick="key('R')">Arrondir</button><button class="b" onclick="key('K')">Copier</button></div>`;
 function key(k){if(k=='%'||k=='R'){if(/^[\d+\-*/().\s]+$/.test(calc))try{const r=Function('return('+calc+')')();calc=String(k=='%'?r/100:Math.round(r))}catch(e){toast('Calcul invalide')}}else if(k=='K'){try{navigator.clipboard.writeText(calc);toast('Résultat copié')}catch(e){}}else if(k=='C')calc='';else if(k=='⌫')calc=calc.slice(0,-1);else if(k=='='){if(/^[\d+\-*/().\s]+$/.test(calc))try{calc=String(+Function('return('+calc+')')().toFixed(10))}catch(e){toast('Calcul invalide')}}else calc+=k;$('#dp').textContent=calc||'0'}
 const fl=(l,h)=>`<div><label style="margin-top:0">${l}</label>${h}</div>`;let dq='',df='all',ds0='d';
