@@ -23,6 +23,7 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check app/offline.js
+          node --check app/llink-bridge.js
           node --check app/sw.js
           node --check app/stock-navigation.js
           node --check app/sync.js
@@ -57,9 +58,10 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v9' app/sw.js
+          grep -q 'manageink-shell-v10' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
+          grep -q '/app-static/llink-bridge.js' app/index.html
           grep -q '/app-static/sync.js' app/index.html
           grep -q 'miOfflineVerifyPin' app/index.html
           grep -q 'miOfflineVerifyPin' app/offline.js
@@ -82,7 +84,9 @@ jobs:
           grep -q 'manageink_store_messages' main.py
           grep -q 'ManageInkStoreMessage' main.py
           grep -q '_encrypt_text' main.py
-          grep -q 'CURRENT_SCHEMA_VERSION = 8' main.py
+          grep -q 'CURRENT_SCHEMA_VERSION = 9' main.py
+          grep -q 'recipient_crypt_id' main.py
+          grep -q '/api/stores/{store_id}/staff' main.py
           grep -q 'X-ManageInk-CSRF' app/index.html
           grep -q 'X-ManageInk-CSRF' app/sync.js
           grep -q 'business_engine' main.py
