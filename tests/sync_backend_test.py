@@ -23,6 +23,8 @@ registered_routes = {
 for expected_route in (
     ("POST", "/api/sync/device"),
     ("GET", "/api/sync/devices"),
+    ("POST", "/api/sync/devices/revoke"),
+    ("GET", "/api/sync/integrity"),
     ("POST", "/api/sync/push"),
     ("GET", "/api/sync/pull"),
     ("GET", "/api/sync/leases"),
@@ -465,5 +467,35 @@ main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_c
 main.initialize_database()
 assert db.query(main.ManageInkSchemaMigration).filter_by(version=6).count() == 1
 
-print("ManageInk sync, encryption, personnel and security tests: OK")
+integrity = sync_api.sync_integrity(store_id, admin_identity, db)
+assert integrity["status"] == "ok", integrity
+assert integrity["snapshot"]["valid"] is True
+assert integrity["backups"]["valid"] == integrity["backups"]["total"]
+assert integrity["events"]["decryptable"] == integrity["events"]["total"]
+
+# Revoking a lost till prevents future sync and releases unused reserved units.
+revoke = sync_api.sync_revoke_device(sync_api.SyncDeviceRevoke(
+    store_id=store_id, actor_device_id=admin_device, target_device_id=cashier_device
+), admin_identity, db)
+assert revoke["ok"] is True
+assert db.query(sync_api.ManageInkStockLease).filter_by(
+    store_id=store_id, device_id=cashier_device, status="revoked"
+).count() >= 1
+try:
+    sync_api._device(db, store_id, cashier_device, cashier_identity)
+    raise AssertionError("A revoked device was allowed to sync.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
+
+try:
+    sync_api.sync_revoke_device(sync_api.SyncDeviceRevoke(
+        store_id=store_id, actor_device_id=manager_device, target_device_id=admin_device
+    ), manager_identity, db)
+    raise AssertionError("A stock manager was allowed to revoke devices.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
+
+print("ManageInk sync, encryption, personnel, device security and integrity tests: OK")
 db.close()

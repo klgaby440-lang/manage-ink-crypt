@@ -14,7 +14,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Session
 
-from main import app, Base, ManageInkStore, ManageInkStoreMember, SessionLocal, current_crypt_identity, get_db
+from main import (
+    app, Base, ManageInkStore, ManageInkStoreMember, ManageInkSchemaMigration,
+    CURRENT_SCHEMA_VERSION, SessionLocal, current_crypt_identity, get_db
+)
 
 SYNC_MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 SYNC_BATCH_LIMIT = 25
@@ -158,6 +161,12 @@ class SyncDeviceRegister(BaseModel):
     store_id: str
     device_id: str
     device_name: str = Field(default="Appareil", min_length=1, max_length=100)
+
+
+class SyncDeviceRevoke(BaseModel):
+    store_id: str
+    actor_device_id: str
+    target_device_id: str
 
 
 class SyncSnapshotOperation(BaseModel):
@@ -505,6 +514,42 @@ def sync_list_devices(store_id: str, identity: dict = Depends(current_crypt_iden
     } for row in rows if row.crypt_id in members]}
 
 
+@app.post("/api/sync/devices/revoke")
+def sync_revoke_device(data: SyncDeviceRevoke, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, data.store_id, identity)
+    if not _is_admin(member):
+        raise HTTPException(status_code=403, detail="Seul l'administrateur peut révoquer un appareil.")
+    _device(db, data.store_id, data.actor_device_id, identity)
+    try:
+        uuid.UUID(data.target_device_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant de l'appareil cible invalide.")
+    if data.target_device_id == data.actor_device_id:
+        raise HTTPException(status_code=409, detail="Utilisez une autre session administrateur pour révoquer cet appareil.")
+    target = db.query(ManageInkSyncDevice).filter_by(
+        store_id=data.store_id, device_id=data.target_device_id
+    ).with_for_update().first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Appareil introuvable dans cette boutique.")
+    if target.revoked_at:
+        return {"ok": True, "already_revoked": True, "device_id": target.device_id}
+    target.revoked_at = datetime.utcnow()
+    leases = db.query(ManageInkStockLease).filter_by(
+        store_id=data.store_id, device_id=data.target_device_id, status="active"
+    ).with_for_update().all()
+    released = 0
+    for lease in leases:
+        released += int(lease.remaining_qty or 0)
+        lease.remaining_qty = 0
+        lease.status = "revoked"
+        lease.updated_at = datetime.utcnow()
+    db.commit()
+    return {
+        "ok": True, "device_id": target.device_id,
+        "released_reserved_units": released
+    }
+
+
 @app.post("/api/sync/push")
 def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
     _store, member = _member(db, data.store_id, identity)
@@ -791,4 +836,92 @@ def sync_get_backup(backup_id: str, identity: dict = Depends(current_crypt_ident
         "id": row.id, "store_id": row.store_id, "date": row.backup_date,
         "revision": row.revision, "checksum": row.checksum,
         "snapshot": json.loads(_decrypt_text(row.payload_json))
+    }
+
+
+@app.get("/api/sync/integrity")
+def sync_integrity(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, store_id, identity)
+    if not _is_admin(member):
+        raise HTTPException(status_code=403, detail="Le contrôle d'intégrité est réservé à l'administrateur.")
+    issues = []
+    state = db.query(ManageInkSyncState).filter_by(store_id=store_id).first()
+    snapshot_report = {"initialized": bool(state), "valid": False, "revision": 0}
+    if state:
+        snapshot_report["revision"] = state.revision
+        try:
+            raw = _decrypt_text(state.payload_json)
+            snapshot = json.loads(raw)
+            snapshot_report["valid"] = _checksum(raw) == state.checksum
+            snapshot_report["product_count"] = len(snapshot.get("p", []))
+            snapshot_report["transaction_count"] = len(snapshot.get("transactions", []))
+            snapshot_report["movement_count"] = len(snapshot.get("movements", []))
+            if not snapshot_report["valid"]:
+                issues.append("checksum_instantane_invalide")
+            opening = snapshot.get("stockOpening")
+            movements = snapshot.get("movements")
+            if isinstance(opening, dict) and isinstance(movements, list):
+                ledger_errors = []
+                deltas = {}
+                for movement in movements:
+                    pid = str(movement.get("productId", ""))
+                    if pid:
+                        deltas[pid] = deltas.get(pid, 0) + int(movement.get("delta", 0) or 0)
+                for product in snapshot.get("p", []):
+                    pid = str(product.get("id"))
+                    if pid not in opening:
+                        ledger_errors.append(pid)
+                        continue
+                    expected = int(opening[pid]) + deltas.get(pid, 0)
+                    actual = int(product.get("q", 0) or 0)
+                    if expected != actual:
+                        ledger_errors.append(pid)
+                snapshot_report["stock_ledger_checked"] = True
+                snapshot_report["stock_ledger_errors"] = ledger_errors
+                if ledger_errors:
+                    issues.append("journal_stock_incoherent")
+            else:
+                snapshot_report["stock_ledger_checked"] = False
+        except Exception:
+            issues.append("instantane_illisible_ou_non_dechiffrable")
+
+    backups = db.query(ManageInkSyncBackup).filter_by(store_id=store_id).all()
+    backup_errors = []
+    for backup in backups:
+        try:
+            raw = _decrypt_text(backup.payload_json)
+            json.loads(raw)
+            if _checksum(raw) != backup.checksum:
+                backup_errors.append(backup.id)
+        except Exception:
+            backup_errors.append(backup.id)
+    if backup_errors:
+        issues.append("sauvegardes_invalides")
+
+    events = db.query(ManageInkSyncEvent).filter_by(store_id=store_id).all()
+    event_errors = []
+    for event in events:
+        try:
+            payload = json.loads(_decrypt_text(event.payload_json))
+            if not isinstance(payload, dict):
+                event_errors.append(event.id)
+        except Exception:
+            event_errors.append(event.id)
+    if event_errors:
+        issues.append("evenements_illisibles")
+
+    schema_version = db.query(ManageInkSchemaMigration).order_by(ManageInkSchemaMigration.version.desc()).first()
+    schema_ok = bool(schema_version and schema_version.version >= CURRENT_SCHEMA_VERSION)
+    if not schema_ok:
+        issues.append("version_schema_incomplete")
+
+    return {
+        "store_id": store_id,
+        "status": "ok" if not issues and snapshot_report["initialized"] else ("uninitialized" if not snapshot_report["initialized"] else "warning"),
+        "schema_version": schema_version.version if schema_version else 0,
+        "schema_expected": CURRENT_SCHEMA_VERSION,
+        "snapshot": snapshot_report,
+        "backups": {"total": len(backups), "valid": len(backups) - len(backup_errors), "invalid_ids": backup_errors},
+        "events": {"total": len(events), "decryptable": len(events) - len(event_errors), "invalid_ids": event_errors},
+        "issues": issues
     }

@@ -248,6 +248,13 @@ def create_access_token(data: dict):
 # 🚀 API FASTAPI & ENDPOINTS MANAGEINK
 # ==========================================
 
+MANAGEINK_PUBLIC_URL = os.getenv("MANAGEINK_PUBLIC_URL", "https://manageink.onrender.com").rstrip("/")
+MANAGEINK_ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", MANAGEINK_PUBLIC_URL).split(",")
+    if item.strip()
+}
+
 app = FastAPI(
     title="ManageInk API Core",
     description="CRYPT Enterprise Production Engine with PostgreSQL",
@@ -338,14 +345,6 @@ CRYPT_COOKIE_NAME = "crypt_session"
 MANAGEINK_COOKIE_NAME = "manageink_session"
 MANAGEINK_CSRF_COOKIE = "manageink_csrf"
 MANAGEINK_CSRF_HEADER = "x-manageink-csrf"
-MANAGEINK_PUBLIC_URL = os.getenv("MANAGEINK_PUBLIC_URL", "https://manageink.onrender.com").rstrip("/")
-MANAGEINK_ALLOWED_ORIGINS = {
-    item.strip().rstrip("/")
-    for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", MANAGEINK_PUBLIC_URL).split(",")
-    if item.strip()
-}
-
-
 def _validate_request_origin(request: Request, require_csrf: bool = False):
     origin = request.headers.get("origin", "").rstrip("/")
     referer = request.headers.get("referer", "")

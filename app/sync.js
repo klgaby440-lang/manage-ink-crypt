@@ -789,6 +789,44 @@
     }
   };
 
+  window.miSyncRevokeDevice = async function (targetDeviceId) {
+    if (!admin()) return toast("Seul l'administrateur peut révoquer un appareil.");
+    if (!navigator.onLine) return toast("Connecte-toi pour révoquer cet appareil.");
+    var state = await readState();
+    if (targetDeviceId === state.deviceId) return toast("Tu ne peux pas révoquer l'appareil utilisé pour cette action.");
+    var target = registeredDevices.find(function (row) { return row.device_id === targetDeviceId; });
+    if (!target) return toast("Appareil non trouvé dans la liste actualisée.");
+    if (!confirm("Révoquer " + (target.device_name || "cet appareil") + " ? Il ne pourra plus synchroniser cette boutique et son quota inutilisé sera libéré.")) return;
+    try {
+      await request("/api/sync/devices/revoke", "POST", {
+        store_id: storeId(), actor_device_id: state.deviceId, target_device_id: targetDeviceId
+      });
+      await refreshRegisteredDevices(true);
+      renderStatus();
+      toast("Appareil révoqué. Son quota inutilisé a été libéré.");
+    } catch (error) { toast(error.message || "Révocation impossible."); }
+  };
+
+  window.miSyncCheckIntegrity = async function () {
+    if (!admin()) return toast("Contrôle réservé à l'administrateur.");
+    if (!navigator.onLine) return toast("Connecte-toi pour vérifier les sauvegardes serveur.");
+    var host = document.getElementById("mi-sync-integrity");
+    if (host) host.textContent = "Contrôle en cours…";
+    try {
+      var report = await request("/api/sync/integrity?store_id=" + encodeURIComponent(storeId()), "GET");
+      var text = report.status === "ok" ? "Intégrité vérifiée." : "Attention : " + (report.issues || []).join(", ");
+      text += " · Schéma " + report.schema_version + "/" + report.schema_expected +
+        " · Instantané révision " + (report.snapshot.revision || 0) +
+        " · Sauvegardes valides " + report.backups.valid + "/" + report.backups.total +
+        " · Événements lisibles " + report.events.decryptable + "/" + report.events.total;
+      if (host) host.textContent = text;
+      toast(report.status === "ok" ? "Intégrité vérifiée." : "Des anomalies ont été détectées.");
+    } catch (error) {
+      if (host) host.textContent = error.message || "Contrôle indisponible.";
+      toast(error.message || "Contrôle impossible.");
+    }
+  };
+
   window.miSyncDownloadBackup = async function () {
     if (!navigator.onLine) return toast("Connecte-toi pour télécharger une sauvegarde serveur.");
     if (!admin()) return toast("Téléchargement réservé à l'administrateur.");
@@ -841,6 +879,25 @@
           deviceSelect.value = state.deviceId;
         }
       }
+      var deviceList = document.getElementById("mi-sync-device-list");
+      if (deviceList && canManageStock()) {
+        deviceList.innerHTML = registeredDevices.map(function (device) {
+          var current = device.device_id === state.deviceId;
+          var title = escapeHtml((device.member_name || "Membre") + " · " + (device.device_name || "Appareil"));
+          var lastSeen = escapeHtml(device.last_seen_at || "Dernière connexion inconnue");
+          return '<div class="rw"><span><b>' + title + '</b><small class="mut" style="display:block">' +
+            escapeHtml(device.role || "Membre") + ' · ' + lastSeen + (current ? ' · Cet appareil' : '') +
+            '</small></span>' +
+            (admin() ? (current ? '<button class="b" disabled>Appareil actuel</button>' :
+              '<button class="b bad" type="button" data-mi-revoke-device="' + escapeHtml(device.device_id) + '">Révoquer</button>') : '') +
+            '</div>';
+        }).join("") || '<p class="em">Aucun appareil enregistré.</p>';
+        deviceList.querySelectorAll("[data-mi-revoke-device]").forEach(function (button) {
+          button.addEventListener("click", function () {
+            window.miSyncRevokeDevice(button.getAttribute("data-mi-revoke-device"));
+          });
+        });
+      }
       var fields = document.getElementById("mi-sync-lease-fields");
       if (fields && canManageStock()) {
         fields.innerHTML = (D.p || []).filter(function (p) { return p.active !== false; }).map(function (p) {
@@ -869,7 +926,9 @@
       '<button class="b" type="button" onclick="miSyncRefreshLeases()">Actualiser mes quotas</button>' +
       '<button class="b" type="button" onclick="miSyncReleaseOwnLeases()">Libérer mon quota inutilisé</button>' +
       (admin() ? '<button class="b" type="button" onclick="miSyncDownloadBackup()">Télécharger la dernière sauvegarde serveur</button>' : '') +
+      (admin() ? '<button class="b" type="button" onclick="miSyncCheckIntegrity()">Vérifier l’intégrité des données</button>' : '') +
       '</div>' +
+      (admin() ? '<p id="mi-sync-integrity" class="mut">Le contrôle des instantanés et sauvegardes serveur n’a pas encore été lancé.</p>' : '') +
       '<div id="mi-sync-conflict-actions" style="display:none;gap:8px;flex-wrap:wrap">' +
       '<p style="width:100%;color:var(--bad)">Conflit détecté. Les opérations locales ne sont pas supprimées.</p>' +
       '<button class="b" type="button" onclick="miSyncResolveConflict(&quot;merge&quot;)">Fusionner les historiques</button>' +
@@ -884,6 +943,9 @@
           '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Attribuer le quota à cette caisse</button>'
         : '<p class="mut">Les quotas de cette caisse sont attribués par l’administrateur ou le gestionnaire de stock. Tu peux libérer ici le quota inutilisé de cette caisse.</p>') +
       '</div>' +
+      (canManageStock()
+        ? '<div class="sn">Appareils enregistrés</div><div class="cd" id="mi-sync-device-list"><p class="mut">Chargement des appareils…</p></div>'
+        : '') +
       (admin()
         ? '<div class="sn">Personnel de la boutique</div><div class="cd" style="display:grid;gap:10px">' +
           '<p class="mut">Consulte les membres actifs et inactifs. Tu peux promouvoir un caissier en administrateur ou modifier son rôle directement ici.</p>' +

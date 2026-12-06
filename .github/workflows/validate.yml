@@ -66,6 +66,8 @@ jobs:
           grep -q 'app.mount' main.py
           grep -q '/api/sync/push' sync_api.py
           grep -q '/api/sync/pull' sync_api.py
+          grep -q '/api/sync/devices/revoke' sync_api.py
+          grep -q '/api/sync/integrity' sync_api.py
           grep -q 'MANAGEINK_DATA_ENCRYPTION_KEY' sync_api.py
           grep -q 'members/{crypt_id}' main.py
           grep -q 'mi-personnel-list' app/sync.js
