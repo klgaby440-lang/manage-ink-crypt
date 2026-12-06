@@ -1,20 +1,84 @@
 """ManageInk sync API: store-scoped revisions, idempotent snapshots and stock leases."""
+import base64
 import hashlib
 import json
+import os
 import uuid
 from datetime import datetime, timedelta
 from typing import List
+
+from cryptography.fernet import Fernet, InvalidToken
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Session
 
-from main import app, Base, ManageInkStore, ManageInkStoreMember, current_crypt_identity, get_db
+from main import app, Base, ManageInkStore, ManageInkStoreMember, SessionLocal, current_crypt_identity, get_db
 
 SYNC_MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 SYNC_BATCH_LIMIT = 25
 SYNC_BACKUP_RETENTION_DAYS = 30
+_ENCRYPTED_PREFIX = "mi-fernet:v1:"
+
+
+def _fernet():
+    secret = os.getenv("MANAGEINK_DATA_ENCRYPTION_KEY", "").strip()
+    if not secret:
+        raise RuntimeError("MANAGEINK_DATA_ENCRYPTION_KEY est absent : écriture commerciale chiffrée refusée.")
+    try:
+        raw = bytes.fromhex(secret) if len(secret) == 64 else None
+        key = base64.urlsafe_b64encode(raw) if raw is not None else secret.encode("ascii")
+        return Fernet(key)
+    except (ValueError, TypeError, UnicodeEncodeError) as exc:
+        raise RuntimeError("MANAGEINK_DATA_ENCRYPTION_KEY doit être une clé Fernet valide ou 32 octets hexadécimaux.") from exc
+
+
+def _encrypt_text(value):
+    if value is None:
+        return value
+    value = str(value)
+    if value.startswith(_ENCRYPTED_PREFIX):
+        return value
+    token = _fernet().encrypt(value.encode("utf-8")).decode("ascii")
+    return _ENCRYPTED_PREFIX + token
+
+
+def _decrypt_text(value):
+    if value is None or not str(value).startswith(_ENCRYPTED_PREFIX):
+        return value  # compatibilité temporaire avec les anciennes lignes non chiffrées
+    token = str(value)[len(_ENCRYPTED_PREFIX):].encode("ascii")
+    try:
+        return _fernet().decrypt(token).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError, ValueError) as exc:
+        raise RuntimeError("Impossible de déchiffrer une donnée ManageInk : clé incorrecte ou contenu altéré.") from exc
+
+
+def _migrate_legacy_sync_payloads(db):
+    converted = 0
+    for model in (ManageInkSyncState, ManageInkSyncEvent, ManageInkSyncBackup):
+        for row in db.query(model).all():
+            if row.payload_json and not row.payload_json.startswith(_ENCRYPTED_PREFIX):
+                row.payload_json = _encrypt_text(row.payload_json)
+                converted += 1
+    db.commit()
+    return converted
+
+
+@app.on_event("startup")
+def encrypt_existing_sync_payloads():
+    if not os.getenv("MANAGEINK_DATA_ENCRYPTION_KEY"):
+        print("ManageInk : chiffrement serveur désactivé, clé MANAGEINK_DATA_ENCRYPTION_KEY manquante.", flush=True)
+        return
+    db = SessionLocal()
+    try:
+        converted = _migrate_legacy_sync_payloads(db)
+        print(f"ManageInk : chiffrement des données de synchronisation vérifié ({converted} ligne(s) migrée(s)).", flush=True)
+    except Exception as exc:
+        db.rollback()
+        print(f"ManageInk : migration de chiffrement échouée ({type(exc).__name__}).", flush=True)
+    finally:
+        db.close()
 
 
 class ManageInkSyncState(Base):
@@ -387,14 +451,14 @@ def _daily_backup(db, store_id, revision, raw, checksum, actor):
     if existing:
         # La sauvegarde quotidienne conserve le dernier état validé de la journée.
         existing.revision = revision
-        existing.payload_json = raw
+        existing.payload_json = _encrypt_text(raw)
         existing.checksum = checksum
         existing.created_by_crypt_id = actor
         existing.created_at = datetime.utcnow()
     else:
         db.add(ManageInkSyncBackup(
             store_id=store_id, revision=revision, backup_date=day,
-            payload_json=raw, checksum=checksum, created_by_crypt_id=actor
+            payload_json=_encrypt_text(raw), checksum=checksum, created_by_crypt_id=actor
         ))
     cutoff = (datetime.utcnow() - timedelta(days=SYNC_BACKUP_RETENTION_DAYS)).date().isoformat()
     db.query(ManageInkSyncBackup).filter(
@@ -495,7 +559,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
                 if operation.operation_type != "bootstrap" or operation.base_revision != 0 or not _is_admin(member):
                     raise HTTPException(status_code=409, detail="Seul l'administrateur peut initialiser la synchronisation à la révision zéro.")
                 revision = 1
-                state = ManageInkSyncState(store_id=data.store_id, revision=revision, payload_json=raw, checksum=checksum, updated_at=datetime.utcnow())
+                state = ManageInkSyncState(store_id=data.store_id, revision=revision, payload_json=_encrypt_text(raw), checksum=checksum, updated_at=datetime.utcnow())
                 db.add(state)
             else:
                 if operation.operation_type == "bootstrap":
@@ -505,7 +569,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
                     db.rollback()
                     break
                 new_transactions, consumption = _validate_transition(
-                    json.loads(state.payload_json), operation.snapshot, member, data.store_id, data.device_id, db
+                    json.loads(_decrypt_text(state.payload_json)), operation.snapshot, member, data.store_id, data.device_id, db
                 )
                 for lease, qty in consumption:
                     lease.remaining_qty -= qty
@@ -525,7 +589,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             db.add(ManageInkSyncEvent(
                 store_id=data.store_id, event_id=operation.operation_id, device_id=data.device_id,
                 revision=revision, base_revision=operation.base_revision, event_type=operation.operation_type,
-                payload_json=_json(summary), checksum=checksum, actor_crypt_id=identity["crypt_id"]
+                payload_json=_encrypt_text(_json(summary)), checksum=checksum, actor_crypt_id=identity["crypt_id"]
             ))
             db.flush()
             _daily_backup(db, data.store_id, revision, raw, checksum, identity["crypt_id"])
@@ -565,7 +629,7 @@ def sync_pull(store_id: str, device_id: str, cursor: int = 0, identity: dict = D
     db.commit()
     return {
         "store_id": store_id, "initialized": True, "revision": state.revision,
-        "cursor": state.revision, "checksum": state.checksum, "snapshot": json.loads(state.payload_json),
+        "cursor": state.revision, "checksum": state.checksum, "snapshot": json.loads(_decrypt_text(state.payload_json)),
         "events": [{
             "event_id": event.event_id, "revision": event.revision, "device_id": event.device_id,
             "type": event.event_type, "checksum": event.checksum,
@@ -581,7 +645,7 @@ def sync_list_leases(store_id: str, device_id: str, identity: dict = Depends(cur
     state = db.query(ManageInkSyncState).filter_by(store_id=store_id).first()
     if not state:
         return {"initialized": False, "leases": [], "available": []}
-    products = json.loads(state.payload_json).get("p", [])
+    products = json.loads(_decrypt_text(state.payload_json)).get("p", [])
     rows = db.query(ManageInkStockLease).filter(
         ManageInkStockLease.store_id == store_id, ManageInkStockLease.status == "active",
         ManageInkStockLease.remaining_qty > 0
@@ -638,7 +702,7 @@ def sync_allocate_leases(data: SyncLeaseAllocate, identity: dict = Depends(curre
     state = db.query(ManageInkSyncState).filter_by(store_id=data.store_id).with_for_update().first()
     if not state:
         raise HTTPException(status_code=409, detail="L'administrateur doit d'abord initialiser la synchronisation.")
-    products = {str(p.get("id")): p for p in json.loads(state.payload_json).get("p", []) if isinstance(p, dict)}
+    products = {str(p.get("id")): p for p in json.loads(_decrypt_text(state.payload_json)).get("p", []) if isinstance(p, dict)}
     requested = {}
     for item in data.items:
         key = str(item.product_id)
@@ -726,5 +790,5 @@ def sync_get_backup(backup_id: str, identity: dict = Depends(current_crypt_ident
     return {
         "id": row.id, "store_id": row.store_id, "date": row.backup_date,
         "revision": row.revision, "checksum": row.checksum,
-        "snapshot": json.loads(row.payload_json)
+        "snapshot": json.loads(_decrypt_text(row.payload_json))
     }

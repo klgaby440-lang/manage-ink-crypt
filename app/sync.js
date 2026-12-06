@@ -10,6 +10,7 @@
   var originalPersist = null;
   var registeredDevices = [];
   var devicesRefreshedAt = 0;
+  var personnelCache = null;
 
   function storeId() { return window.MANAGEINK_ACTIVE_STORE && window.MANAGEINK_ACTIVE_STORE.id || ""; }
   function ctxKey() { return typeof miStorageKey === "string" ? miStorageKey : ""; }
@@ -711,6 +712,76 @@
     } catch (error) { toast(error.message || "Libération impossible."); }
   };
 
+  function roleName(role) {
+    return ({owner:"Propriétaire",admin:"Administrateur",manager_stock:"Gestionnaire de stock",cashier:"Caissier"})[role] || role;
+  }
+
+  function renderPersonnel(data) {
+    var host = document.getElementById("mi-personnel-list");
+    if (!host) return;
+    var identity = window.MANAGEINK_IDENTITY || {};
+    var members = data && data.members || [];
+    var invites = data && data.pending_invitations || [];
+    var rows = members.map(function (member) {
+      var isSelf = String(member.crypt_id) === String(identity.crypt_id);
+      var label = (member.full_name || "Membre") + " · " + (member.email || "E-mail absent");
+      var status = member.status === "active" ? "Actif" : "Inactif";
+      var options = ["admin","manager_stock","cashier"].map(function (role) {
+        return '<option value="' + role + '"' + (member.role === role ? " selected" : "") + '>' + roleName(role) + '</option>';
+      }).join("");
+      return '<div class="cd" style="display:grid;gap:8px;padding:12px">' +
+        '<div><b>' + escapeHtml(label) + '</b><small class="mut" style="display:block">' +
+        escapeHtml(status + " · " + roleName(member.role)) + (isSelf ? " · Vous" : "") + '</small></div>' +
+        (isSelf || member.status !== "active" || member.role === "owner"
+          ? '<span class="mut">Rôle non modifiable depuis cette session</span>'
+          : '<div style="display:flex;gap:8px;flex-wrap:wrap"><select data-mi-personnel-role="' + escapeHtml(member.crypt_id) + '" style="flex:1;min-width:180px">' + options + '</select>' +
+            '<button class="b" type="button" data-mi-personnel-save="' + escapeHtml(member.crypt_id) + '">Enregistrer le rôle</button></div>') +
+        '</div>';
+    }).join("");
+    var pending = invites.map(function (invite) {
+      return '<div class="rw"><span>' + escapeHtml(invite.email) + '<small class="mut" style="display:block">Invitation en attente · expire ' +
+        escapeHtml(invite.expires_at || "") + '</small></span><b>' + escapeHtml(roleName(invite.role)) + '</b></div>';
+    }).join("");
+    host.innerHTML = '<p class="mut">' + members.length + ' membre(s) · ' + invites.length + ' invitation(s) en attente</p>' +
+      (rows || '<p class="em">Aucun membre pour le moment.</p>') +
+      (invites.length ? '<div class="sn">Invitations en attente</div><div class="cd">' + pending + '</div>' : "");
+    host.querySelectorAll("[data-mi-personnel-save]").forEach(function (button) {
+      button.addEventListener("click", async function () {
+        var id = button.getAttribute("data-mi-personnel-save");
+        var select = host.querySelector('[data-mi-personnel-role="' + CSS.escape(id) + '"]');
+        if (!select) return;
+        button.disabled = true;
+        try {
+          await request("/api/stores/" + encodeURIComponent(storeId()) + "/members/" + encodeURIComponent(id), "PUT", {role:select.value});
+          toast("Rôle du membre mis à jour.");
+          await window.miPersonnelLoad(true);
+        } catch (error) {
+          toast(error.message || "Impossible de modifier ce rôle.");
+        } finally { button.disabled = false; }
+      });
+    });
+  }
+
+  window.miPersonnelLoad = async function (force) {
+    if (!admin() || !navigator.onLine) {
+      var host = document.getElementById("mi-personnel-list");
+      if (host) host.textContent = navigator.onLine ? "Accès réservé à l'administrateur." : "Connectez-vous pour consulter le personnel.";
+      return;
+    }
+    try {
+      if (!force && personnelCache && personnelCache.storeId === storeId()) {
+        renderPersonnel(personnelCache.data);
+        return;
+      }
+      var data = await request("/api/stores/" + encodeURIComponent(storeId()) + "/members", "GET");
+      personnelCache = {storeId:storeId(),data:data};
+      renderPersonnel(data);
+    } catch (error) {
+      var target = document.getElementById("mi-personnel-list");
+      if (target) target.textContent = error.message || "Liste du personnel indisponible.";
+    }
+  };
+
   window.miSyncDownloadBackup = async function () {
     if (!navigator.onLine) return toast("Connecte-toi pour télécharger une sauvegarde serveur.");
     if (!admin()) return toast("Téléchargement réservé à l'administrateur.");
@@ -805,8 +876,14 @@
           '<div id="mi-sync-lease-fields"></div>' +
           '<button class="b pr" type="button" onclick="miSyncAllocateFromForm()">Attribuer le quota à cette caisse</button>'
         : '<p class="mut">Les quotas de cette caisse sont attribués par l’administrateur ou le gestionnaire de stock. Tu peux libérer ici le quota inutilisé de cette caisse.</p>') +
-      '</div>';
-    setTimeout(renderStatus, 0);
+      '</div>' +
+      (admin()
+        ? '<div class="sn">Personnel de la boutique</div><div class="cd" style="display:grid;gap:10px">' +
+          '<p class="mut">Consulte les membres actifs et inactifs. Tu peux promouvoir un caissier en administrateur ou modifier son rôle directement ici.</p>' +
+          '<button class="b" type="button" onclick="miPersonnelLoad(true)">Actualiser le personnel</button>' +
+          '<div id="mi-personnel-list">Chargement du personnel…</div></div>'
+        : '');
+    setTimeout(function(){renderStatus();if(admin())window.miPersonnelLoad(false);}, 0);
     return html
   };
 

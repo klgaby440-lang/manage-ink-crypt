@@ -310,6 +310,9 @@ class StoreInvite(BaseModel):
     email: str
     role: str = "cashier"
 
+class StoreMemberRoleUpdate(BaseModel):
+    role: str
+
 class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
 
@@ -572,13 +575,72 @@ def legacy_create_store():
 
 @app.get("/api/stores/{store_id}/members")
 def manageink_members(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
-    member = db.query(ManageInkStoreMember).filter_by(
+    actor = db.query(ManageInkStoreMember).filter_by(
         store_id=store_id, crypt_id=identity["crypt_id"], status="active"
     ).first()
-    if not member or member.role not in ("owner", "admin"):
+    if not actor or actor.role not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="Accès réservé au propriétaire ou à un administrateur.")
-    rows = db.query(ManageInkStoreMember).filter_by(store_id=store_id, status="active").all()
-    return {"members": [{"crypt_id": x.crypt_id, "email": x.email, "full_name": x.full_name, "role": x.role} for x in rows]}
+    rows = db.query(ManageInkStoreMember).filter_by(store_id=store_id).order_by(
+        ManageInkStoreMember.joined_at.asc()
+    ).all()
+    pending = db.query(ManageInkInvitation).filter(
+        ManageInkInvitation.store_id == store_id,
+        ManageInkInvitation.accepted_at.is_(None),
+        ManageInkInvitation.expires_at > datetime.utcnow()
+    ).order_by(ManageInkInvitation.created_at.desc()).all()
+    return {
+        "members": [{
+            "crypt_id": row.crypt_id, "email": row.email,
+            "full_name": row.full_name, "role": row.role,
+            "status": row.status,
+            "joined_at": row.joined_at.isoformat() if row.joined_at else None
+        } for row in rows],
+        "pending_invitations": [{
+            "email": row.email, "role": row.role,
+            "expires_at": row.expires_at.isoformat() if row.expires_at else None
+        } for row in pending]
+    }
+
+
+@app.put("/api/stores/{store_id}/members/{crypt_id}")
+def update_manageink_member_role(
+    store_id: str,
+    crypt_id: str,
+    data: StoreMemberRoleUpdate,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db)
+):
+    actor = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not actor or actor.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Seul un administrateur peut modifier les rôles du personnel.")
+    if crypt_id == identity["crypt_id"]:
+        raise HTTPException(status_code=409, detail="Tu ne peux pas modifier ton propre rôle depuis cette page.")
+    if data.role not in ("admin", "manager_stock", "cashier"):
+        raise HTTPException(status_code=422, detail="Rôle invalide.")
+    target = db.query(ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=crypt_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Membre introuvable.")
+    if target.status != "active":
+        raise HTTPException(status_code=409, detail="Ce membre est inactif. Réactive son accès avant de changer son rôle.")
+    if target.role == "owner" and data.role != "admin":
+        raise HTTPException(status_code=409, detail="Le rôle du propriétaire ne peut pas être abaissé ici.")
+    if target.role in ("owner", "admin") and data.role not in ("owner", "admin"):
+        admins = db.query(ManageInkStoreMember).filter(
+            ManageInkStoreMember.store_id == store_id,
+            ManageInkStoreMember.status == "active",
+            ManageInkStoreMember.role.in_(("owner", "admin"))
+        ).count()
+        if admins <= 1:
+            raise HTTPException(status_code=409, detail="La boutique doit conserver au moins un administrateur.")
+    target.role = data.role
+    db.commit()
+    return {
+        "ok": True, "crypt_id": target.crypt_id,
+        "full_name": target.full_name, "role": target.role
+    }
+
 
 @app.post("/api/stores/{store_id}/invites", status_code=201)
 def manageink_invite(store_id: str, data: StoreInvite, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):

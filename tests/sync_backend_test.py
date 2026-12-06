@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import uuid
@@ -6,6 +7,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["DATABASE_URL"] = "sqlite://"
+os.environ["MANAGEINK_DATA_ENCRYPTION_KEY"] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 import main
 import sync_api
@@ -28,6 +30,8 @@ for expected_route in (
     ("POST", "/api/sync/leases/release"),
     ("GET", "/api/sync/backups"),
     ("GET", "/api/sync/backups/{backup_id}"),
+    ("GET", "/api/stores/{store_id}/members"),
+    ("PUT", "/api/stores/{store_id}/members/{crypt_id}"),
 ):
     assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
 from sqlalchemy.orm import sessionmaker
@@ -120,6 +124,11 @@ bootstrap = sync_api.SyncPushRequest(
 first = sync_api.sync_push(bootstrap, admin_identity, db)
 assert first["results"][0]["status"] == "accepted", first
 assert first["revision"] == 1
+encrypted_state = db.query(sync_api.ManageInkSyncState).filter_by(store_id=store_id).one()
+assert encrypted_state.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
+assert json.loads(sync_api._decrypt_text(encrypted_state.payload_json)) == base_snapshot
+encrypted_event = db.query(sync_api.ManageInkSyncEvent).filter_by(store_id=store_id).one()
+assert encrypted_event.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 replay = sync_api.sync_push(bootstrap, admin_identity, db)
 assert replay["results"][0]["status"] == "duplicate", replay
 assert db.query(sync_api.ManageInkSyncEvent).filter_by(store_id=store_id).count() == 1
@@ -374,7 +383,56 @@ assert product_add["revision"] == 3
 # A durable daily server backup was created and updated with the latest accepted snapshot.
 backup = db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).one()
 assert backup.revision == 3
-assert backup.checksum == sync_api._checksum(backup.payload_json)
+assert backup.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
+assert json.loads(sync_api._decrypt_text(backup.payload_json)) == new_product_snapshot
+assert backup.checksum == sync_api._checksum(sync_api._decrypt_text(backup.payload_json))
 
-print("ManageInk sync backend tests: OK")
+# Legacy plaintext sync rows are encrypted during the startup migration.
+encrypted_state.payload_json = sync_api._json(base_snapshot)
+db.commit()
+converted = sync_api._migrate_legacy_sync_payloads(db)
+assert converted >= 1
+assert encrypted_state.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
+assert json.loads(sync_api._decrypt_text(encrypted_state.payload_json)) == base_snapshot
+
+# Administrators can list all staff and promote another active member directly.
+staff = main.manageink_members(store_id, admin_identity, db)
+assert {m["crypt_id"] for m in staff["members"]} == {admin_id, manager_id, cashier_id}
+assert all("status" in m for m in staff["members"])
+try:
+    main.manageink_members(store_id, manager_identity, db)
+    raise AssertionError("A stock manager was allowed to see the full staff list.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+
+promoted = main.update_manageink_member_role(
+    store_id, cashier_id, main.StoreMemberRoleUpdate(role="admin"), admin_identity, db
+)
+assert promoted["role"] == "admin"
+# The former administrator can lower their role only after another administrator exists.
+demoted = main.update_manageink_member_role(
+    store_id, admin_id, main.StoreMemberRoleUpdate(role="cashier"), admin_identity, db
+)
+assert demoted["role"] == "cashier"
+# The remaining administrator cannot demote themself or remove the final admin role.
+try:
+    main.update_manageink_member_role(
+        store_id, cashier_id, main.StoreMemberRoleUpdate(role="cashier"), cashier_identity, db
+    )
+    raise AssertionError("The final administrator was allowed to demote themself.")
+except HTTPException as exc:
+    assert exc.status_code == 409
+    db.rollback()
+
+# Staff management prevents a member from editing their own role.
+try:
+    main.update_manageink_member_role(
+        store_id, cashier_id, main.StoreMemberRoleUpdate(role="manager_stock"), cashier_identity, db
+    )
+    raise AssertionError("An administrator was allowed to edit their own role.")
+except HTTPException as exc:
+    assert exc.status_code == 409
+    db.rollback()
+
+print("ManageInk sync, encryption and staff tests: OK")
 db.close()
