@@ -411,7 +411,7 @@ promoted = main.update_manageink_member_role(
 assert promoted["role"] == "admin"
 # The former administrator can lower their role only after another administrator exists.
 demoted = main.update_manageink_member_role(
-    store_id, admin_id, main.StoreMemberRoleUpdate(role="cashier"), admin_identity, db
+    store_id, admin_id, main.StoreMemberRoleUpdate(role="cashier"), cashier_identity, db
 )
 assert demoted["role"] == "cashier"
 # The remaining administrator cannot demote themself or remove the final admin role.
