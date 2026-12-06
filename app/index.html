@@ -498,7 +498,7 @@ function act(k){
   '<button class="b pr" type="button" onclick="miSaleSaveTotal()">Enregistrer la vente</button></div>';
  dialog.showModal();
 };
-async function miSaleSaveTotal(){
+async async function miSaleSaveTotal(){
  const p=D.p.find(x=>x.id==sel);
  const quantity=Number($('#mi-sale-qty')&&$('#mi-sale-qty').value);
  const total=Number($('#mi-sale-total')&&$('#mi-sale-total').value);
