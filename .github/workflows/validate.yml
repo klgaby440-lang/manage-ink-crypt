@@ -28,6 +28,7 @@ jobs:
           node --check app/stock-navigation.js
           node --check app/sync.js
           node tests/offline-sync-contract.test.cjs
+          node tests/llink-bridge.test.cjs
           python - <<'PY'
           import base64
           import gzip
