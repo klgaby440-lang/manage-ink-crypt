@@ -391,6 +391,7 @@ assert backup.checksum == sync_api._checksum(sync_api._decrypt_text(backup.paylo
 
 # Legacy plaintext sync rows are encrypted during the startup migration.
 encrypted_state.payload_json = sync_api._json(base_snapshot)
+encrypted_state.checksum = sync_api._checksum(base_snapshot)
 db.commit()
 converted = sync_api._migrate_legacy_sync_payloads(db)
 assert converted >= 1
