@@ -12,7 +12,7 @@ assert.match(index, /business\.js"><\/script>\s*<script src="\/app-static\/stock
 assert.match(stockNavigation, /aria-label="Retour"/);
 assert.match(stockNavigation, /home=2;fo=0;draw\(\)/);
 assert.doesNotMatch(offline, /synchronisation serveur prévue à l'étape 4/i);
-assert.match(offline, /synchronisation au retour du réseau/i);
+assert.match(offline, /synchronisées au retour du réseau/i);
 assert.match(sync, /miOfflineOutboxPut/);
 assert.match(sync, /miOfflineOutboxDelete/);
 assert.match(sync, /addEventListener\("online"/);
