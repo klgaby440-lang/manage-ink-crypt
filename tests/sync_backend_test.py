@@ -467,16 +467,20 @@ main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_c
 main.initialize_database()
 assert db.query(main.ManageInkSchemaMigration).filter_by(version=6).count() == 1
 
-integrity = sync_api.sync_integrity(store_id, admin_identity, db)
+integrity = sync_api.sync_integrity(store_id, cashier_identity, db)
 assert integrity["status"] == "ok", integrity
 assert integrity["snapshot"]["valid"] is True
 assert integrity["backups"]["valid"] == integrity["backups"]["total"]
 assert integrity["events"]["decryptable"] == integrity["events"]["total"]
 
 # Revoking a lost till prevents future sync and releases unused reserved units.
+second_admin_device = str(uuid.uuid4())
+sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=second_admin_device, device_name="Appareil admin sécurisé"
+), cashier_identity, db)
 revoke = sync_api.sync_revoke_device(sync_api.SyncDeviceRevoke(
-    store_id=store_id, actor_device_id=admin_device, target_device_id=cashier_device
-), admin_identity, db)
+    store_id=store_id, actor_device_id=second_admin_device, target_device_id=cashier_device
+), cashier_identity, db)
 assert revoke["ok"] is True
 assert db.query(sync_api.ManageInkStockLease).filter_by(
     store_id=store_id, device_id=cashier_device, status="revoked"
@@ -490,7 +494,7 @@ except HTTPException as exc:
 
 try:
     sync_api.sync_revoke_device(sync_api.SyncDeviceRevoke(
-        store_id=store_id, actor_device_id=manager_device, target_device_id=admin_device
+        store_id=store_id, actor_device_id=manager_device, target_device_id=second_admin_device
     ), manager_identity, db)
     raise AssertionError("A stock manager was allowed to revoke devices.")
 except HTTPException as exc:
