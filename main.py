@@ -9,6 +9,7 @@ import uuid
 import urllib.error
 import urllib.request
 from http.cookies import SimpleCookie
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, status
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from threading import Thread
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, UniqueConstraint, text
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, UniqueConstraint, text, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -149,18 +150,41 @@ class ManageInkWorkspaceStore(Base):
     added_by_crypt_id = Column(String(68), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+
+class ManageInkSchemaMigration(Base):
+    __tablename__ = "manageink_schema_migrations"
+    version = Column(Integer, primary_key=True)
+    description = Column(String(200), nullable=False)
+    applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+CURRENT_SCHEMA_VERSION = 6
+
+
 # Initialisation des tables PostgreSQL
 def initialize_database():
+    Base.metadata.create_all(bind=engine)
+    required_tables = {
+        "manageink_stores", "manageink_store_members", "manageink_workspaces",
+        "manageink_workspace_stores", "manageink_invitations",
+        "manageink_sync_states", "manageink_sync_devices", "manageink_sync_events",
+        "manageink_stock_leases", "manageink_sync_backups", "manageink_schema_migrations"
+    }
+    missing = sorted(required_tables - set(inspect(engine).get_table_names()))
+    if missing:
+        raise RuntimeError("Tables PostgreSQL manquantes : " + ", ".join(missing))
+    db = SessionLocal()
     try:
-        Base.metadata.create_all(bind=engine)
-        print("ManageInk : schéma PostgreSQL vérifié.", flush=True)
-    except Exception as exc:
-        # L'initialisation SQL se fait en arrière-plan : elle ne bloque pas l'interface.
-        print(
-            "ManageInk : base PostgreSQL indisponible "
-            f"({type(exc).__name__}). L'interface reste accessible.",
-            flush=True
-        )
+        marker = db.query(ManageInkSchemaMigration).filter_by(version=CURRENT_SCHEMA_VERSION).first()
+        if not marker:
+            db.add(ManageInkSchemaMigration(
+                version=CURRENT_SCHEMA_VERSION,
+                description="CRYPT SSO, chiffrement des instantanés, synchronisation multi-appareils et intégrité"
+            ))
+            db.commit()
+        print("ManageInk : schéma PostgreSQL vérifié · migration 6 enregistrée.", flush=True)
+    finally:
+        db.close()
 
 # ==========================================
 # 🔒 SCHÉMAS PYDANTIC & DEPENDANCIES
@@ -239,11 +263,40 @@ def start_database_initialization():
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=sorted(MANAGEINK_ALLOWED_ORIGINS),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-ManageInk-CSRF"],
 )
+
+
+LEGACY_UNSCOPED_PATHS = {
+    "/api/auth/register", "/api/auth/login", "/api/stock", "/api/stock/add",
+    "/api/sales/checkout", "/api/dashboard/stats", "/api/llink/query"
+}
+
+
+def _is_legacy_unscoped_path(path: str) -> bool:
+    return path in LEGACY_UNSCOPED_PATHS or path.startswith("/api/stock/")
+
+
+@app.middleware("http")
+async def manageink_security_middleware(request: Request, call_next):
+    if _is_legacy_unscoped_path(request.url.path):
+        return Response(
+            content=json.dumps({"detail": "Cette API globale est désactivée. Utilisez une boutique authentifiée CRYPT."}),
+            status_code=410,
+            media_type="application/json"
+        )
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.scheme == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
 
 # --- AUTHENTIFICATION ---
 
@@ -283,6 +336,29 @@ def login(user: UserLogin, db: Session = Depends(get_db)):
 CRYPT_API_URL = os.getenv("CRYPT_API_URL", "https://crypt-entreprise.onrender.com").rstrip("/")
 CRYPT_COOKIE_NAME = "crypt_session"
 MANAGEINK_COOKIE_NAME = "manageink_session"
+MANAGEINK_CSRF_COOKIE = "manageink_csrf"
+MANAGEINK_CSRF_HEADER = "x-manageink-csrf"
+MANAGEINK_PUBLIC_URL = os.getenv("MANAGEINK_PUBLIC_URL", "https://manageink.onrender.com").rstrip("/")
+MANAGEINK_ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", MANAGEINK_PUBLIC_URL).split(",")
+    if item.strip()
+}
+
+
+def _validate_request_origin(request: Request, require_csrf: bool = False):
+    origin = request.headers.get("origin", "").rstrip("/")
+    referer = request.headers.get("referer", "")
+    if not origin and referer:
+        parsed = urlsplit(referer)
+        origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    if origin and origin not in MANAGEINK_ALLOWED_ORIGINS:
+        raise HTTPException(status_code=403, detail="Origine de requête non autorisée.")
+    if require_csrf:
+        cookie_token = request.cookies.get(MANAGEINK_CSRF_COOKIE, "")
+        header_token = request.headers.get(MANAGEINK_CSRF_HEADER, "")
+        if not cookie_token or not header_token or not secrets.compare_digest(cookie_token, header_token):
+            raise HTTPException(status_code=403, detail="Jeton CSRF invalide ou manquant.")
 
 class CryptRegister(BaseModel):
     full_name: str
@@ -353,6 +429,7 @@ def current_crypt_identity(request: Request):
     token = request.cookies.get(MANAGEINK_COOKIE_NAME, "")
     if not token:
         raise HTTPException(status_code=401, detail="Connexion CRYPT requise.")
+    _validate_request_origin(request, require_csrf=request.method not in ("GET", "HEAD", "OPTIONS"))
     data, _ = crypt_request("/api/v1/me", token=token)
     account = data.get("account")
     if not isinstance(account, dict) or not account.get("crypt_id"):
@@ -360,32 +437,42 @@ def current_crypt_identity(request: Request):
     return account
 
 @app.post("/api/identity/register", status_code=201)
-def crypt_register(data: CryptRegister):
+def crypt_register(data: CryptRegister, request: Request):
+    _validate_request_origin(request)
     result, _ = crypt_request("/api/v1/auth/register", data.model_dump())
     return result
 
 @app.post("/api/identity/verify-email")
-def crypt_verify(data: CryptVerify):
+def crypt_verify(data: CryptVerify, request: Request):
+    _validate_request_origin(request)
     result, _ = crypt_request("/api/v1/auth/verify-email", data.model_dump())
     return result
 
 @app.post("/api/identity/login")
-def crypt_login(data: CryptLogin, response: Response):
+def crypt_login(data: CryptLogin, response: Response, request: Request):
+    _validate_request_origin(request)
     result, headers = crypt_request("/api/v1/auth/login", data.model_dump())
     cookies = SimpleCookie()
     cookies.load(headers.get("Set-Cookie", ""))
     morsel = cookies.get(CRYPT_COOKIE_NAME)
     if not morsel:
         raise HTTPException(status_code=502, detail="CRYPT n'a pas fourni de session.")
+    csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
         MANAGEINK_COOKIE_NAME, morsel.value, max_age=86400,
         httponly=True, secure=True, samesite="lax", path="/"
     )
+    response.set_cookie(
+        MANAGEINK_CSRF_COOKIE, csrf_token, max_age=86400,
+        httponly=False, secure=True, samesite="lax", path="/"
+    )
     return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
 
 @app.post("/api/identity/logout")
-def crypt_logout(response: Response):
+def crypt_logout(response: Response, request: Request):
+    _validate_request_origin(request, require_csrf=bool(request.cookies.get(MANAGEINK_COOKIE_NAME)))
     response.delete_cookie(MANAGEINK_COOKIE_NAME, path="/", httponly=True, secure=True, samesite="lax")
+    response.delete_cookie(MANAGEINK_CSRF_COOKIE, path="/", httponly=False, secure=True, samesite="lax")
     return {"ok": True}
 
 def _workspace_owned_by(db: Session, workspace_id: str, crypt_id: str):

@@ -12,8 +12,17 @@ function miPanel(title, subtitle, fields, actionLabel, action, switchText, switc
   document.getElementById("mi-switch").onclick=switchAction;
   document.getElementById("mi-form").onsubmit=async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type=submit]');b.disabled=true;try{await action(new FormData(e.currentTarget))}catch(err){document.getElementById("mi-error").textContent=err.message||"Une erreur est survenue."}finally{b.disabled=false}};
 }
+function miCsrfToken(){
+  const entry=document.cookie.split(";").map(value=>value.trim()).find(value=>value.startsWith("manageink_csrf="));
+  return entry ? decodeURIComponent(entry.slice("manageink_csrf=".length)) : "";
+}
 async function miCall(path, data, method) {
-  const response=await fetch(MI_API+path,{method:method||"POST",credentials:"same-origin",headers:data?{"Content-Type":"application/json"}:{},body:data?JSON.stringify(data):undefined});
+  const verb=method||"POST", headers={};
+  if(data)headers["Content-Type"]="application/json";
+  if(!["GET","HEAD","OPTIONS"].includes(verb.toUpperCase())){
+    const token=miCsrfToken();if(token)headers["X-ManageInk-CSRF"]=token;
+  }
+  const response=await fetch(MI_API+path,{method:verb,credentials:"same-origin",headers,body:data?JSON.stringify(data):undefined});
   let result={};try{result=await response.json()}catch(e){throw new Error("Réponse illisible de ManageInk. Vérifiez les journaux du serveur.")};
   if(!response.ok)throw new Error(result.detail||result.message||"La demande a échoué.");
   return result;

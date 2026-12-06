@@ -71,4 +71,8 @@ jobs:
           grep -q 'mi-personnel-list' app/sync.js
           grep -q 'manageink_sync_states' sync_api.py
           grep -q 'manageink_stock_leases' sync_api.py
+          grep -q 'manageink_schema_migrations' main.py
+          grep -q 'MANAGEINK_ALLOWED_ORIGINS' main.py
+          grep -q 'X-ManageInk-CSRF' app/index.html
+          grep -q 'X-ManageInk-CSRF' app/sync.js
           grep -q 'business_engine' main.py

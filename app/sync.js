@@ -108,10 +108,17 @@
     await miOfflineOutboxDelete(id);
   }
   async function request(path, method, payload) {
+    var headers = {};
+    if (payload) headers["Content-Type"] = "application/json";
+    if (method && method.toUpperCase() !== "GET") {
+      var cookie = document.cookie.split(";").map(function (value) { return value.trim(); })
+        .find(function (value) { return value.indexOf("manageink_csrf=") === 0; });
+      if (cookie) headers["X-ManageInk-CSRF"] = decodeURIComponent(cookie.slice("manageink_csrf=".length));
+    }
     var response = await fetch(path, {
       method: method || "GET",
       credentials: "same-origin",
-      headers: payload ? { "Content-Type": "application/json" } : {},
+      headers: headers,
       body: payload ? JSON.stringify(payload) : undefined
     });
     var result;

@@ -434,5 +434,36 @@ except HTTPException as exc:
     assert exc.status_code == 409
     db.rollback()
 
-print("ManageInk sync, encryption and staff tests: OK")
+# Session security: untrusted origins, missing CSRF token and wrong token are rejected.
+from types import SimpleNamespace
+
+def _csrf_request(origin="https://manageink.onrender.com", cookie="", header="", method="POST", referer=""):
+    return SimpleNamespace(
+        method=method,
+        headers={"origin": origin, "referer": referer, "x-manageink-csrf": header},
+        cookies={"manageink_csrf": cookie} if cookie else {}
+    )
+
+assert main._is_legacy_unscoped_path("/api/stock")
+assert main._is_legacy_unscoped_path("/api/stock/7")
+assert main._is_legacy_unscoped_path("/api/sales/checkout")
+assert not main._is_legacy_unscoped_path("/api/sync/push")
+main._validate_request_origin(_csrf_request(method="GET"), require_csrf=False)
+for req in (
+    _csrf_request(origin="https://evil.invalid", cookie="same", header="same"),
+    _csrf_request(cookie="same", header="wrong"),
+    _csrf_request(cookie="same", header=""),
+):
+    try:
+        main._validate_request_origin(req, require_csrf=True)
+        raise AssertionError("Invalid origin or CSRF token was accepted.")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+csrf = "same-origin-csrf-token"
+main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_csrf=True)
+
+main.initialize_database()
+assert db.query(main.ManageInkSchemaMigration).filter_by(version=6).count() == 1
+
+print("ManageInk sync, encryption, personnel and security tests: OK")
 db.close()
