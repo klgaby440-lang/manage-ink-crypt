@@ -205,7 +205,7 @@ def initialize_database():
                 description="CRYPT SSO, sécurité, messagerie employé chiffrée et approbation des appareils"
             ))
             db.commit()
-        print("ManageInk : schéma PostgreSQL vérifié · migration 7 enregistrée.", flush=True)
+        print(f"ManageInk : schéma PostgreSQL vérifié · migration {CURRENT_SCHEMA_VERSION} enregistrée.", flush=True)
     finally:
         db.close()
 

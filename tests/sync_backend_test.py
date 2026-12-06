@@ -490,7 +490,8 @@ csrf = "same-origin-csrf-token"
 main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_csrf=True)
 
 main.initialize_database()
-assert db.query(main.ManageInkSchemaMigration).filter_by(version=7).count() == 1
+assert db.query(main.ManageInkSchemaMigration).filter_by(version=8).count() == 1
+assert db.query(main.ManageInkStoreMessage).count() == 0
 
 integrity = sync_api.sync_integrity(store_id, cashier_identity, db)
 assert integrity["status"] == "ok", integrity
