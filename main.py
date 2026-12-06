@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from threading import Thread
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, UniqueConstraint, text, inspect
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, UniqueConstraint, Index, Text, text, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -122,6 +122,20 @@ class ManageInkStoreMember(Base):
     status = Column(String(20), nullable=False, default="active")
     joined_at = Column(DateTime, default=datetime.utcnow)
 
+class ManageInkStoreMessage(Base):
+    __tablename__ = "manageink_store_messages"
+    __table_args__ = (
+        Index("ix_manageink_store_messages_store_id_id", "store_id", "id"),
+    )
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    store_id = Column(String(36), ForeignKey("manageink_stores.id", ondelete="CASCADE"), nullable=False)
+    sender_crypt_id = Column(String(68), nullable=False)
+    sender_name = Column(String(120), nullable=False)
+    sender_role = Column(String(32), nullable=False)
+    body_encrypted = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ManageInkInvitation(Base):
     __tablename__ = "manageink_invitations"
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -158,7 +172,7 @@ class ManageInkSchemaMigration(Base):
     applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 
 # Initialisation des tables PostgreSQL
@@ -166,7 +180,7 @@ def initialize_database():
     Base.metadata.create_all(bind=engine)
     required_tables = {
         "manageink_stores", "manageink_store_members", "manageink_workspaces",
-        "manageink_workspace_stores", "manageink_invitations",
+        "manageink_workspace_stores", "manageink_invitations", "manageink_store_messages",
         "manageink_sync_states", "manageink_sync_devices", "manageink_sync_events",
         "manageink_stock_leases", "manageink_sync_backups", "manageink_schema_migrations"
     }
@@ -188,7 +202,7 @@ def initialize_database():
         if not marker:
             db.add(ManageInkSchemaMigration(
                 version=CURRENT_SCHEMA_VERSION,
-                description="CRYPT SSO, chiffrement, intégrité, révocation et approbation des appareils"
+                description="CRYPT SSO, sécurité, messagerie employé chiffrée et approbation des appareils"
             ))
             db.commit()
         print("ManageInk : schéma PostgreSQL vérifié · migration 7 enregistrée.", flush=True)
@@ -399,6 +413,9 @@ class StoreInvite(BaseModel):
 class StoreMemberRoleUpdate(BaseModel):
     role: str
 
+class StoreMessageCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
 class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
 
@@ -540,6 +557,86 @@ def manageink_llink_chat(
         raise HTTPException(status_code=502, detail="Llink n'a retourné aucune réponse.")
     return {"reply": reply, "model": "VELORA", "provider": "Llink"}
 
+
+
+
+def _active_store_member(store_id: str, identity: dict, db: Session):
+    store = db.query(ManageInkStore).filter_by(id=store_id, is_active=1).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="Boutique introuvable ou inactive.")
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not member:
+        raise HTTPException(status_code=403, detail="Tu n'es pas membre actif de cette boutique.")
+    return store, member
+
+
+@app.get("/api/stores/{store_id}/messages")
+def list_store_messages(
+    store_id: str,
+    after_id: int = 0,
+    limit: int = 60,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    _active_store_member(store_id, identity, db)
+    limit = max(1, min(int(limit), 100))
+    query = db.query(ManageInkStoreMessage).filter(
+        ManageInkStoreMessage.store_id == store_id
+    )
+    if after_id > 0:
+        rows = query.filter(ManageInkStoreMessage.id > after_id).order_by(
+            ManageInkStoreMessage.id.asc()
+        ).limit(limit).all()
+    else:
+        rows = list(reversed(query.order_by(
+            ManageInkStoreMessage.id.desc()
+        ).limit(limit).all()))
+
+    from sync_api import _decrypt_text
+    return {"messages": [{
+        "id": row.id,
+        "sender_crypt_id": row.sender_crypt_id,
+        "sender_name": row.sender_name,
+        "sender_role": row.sender_role,
+        "text": _decrypt_text(row.body_encrypted),
+        "created_at": row.created_at.isoformat() + "Z",
+    } for row in rows]}
+
+
+@app.post("/api/stores/{store_id}/messages", status_code=201)
+def create_store_message(
+    store_id: str,
+    data: StoreMessageCreate,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    _, member = _active_store_member(store_id, identity, db)
+    text_value = data.text.strip()
+    if not text_value:
+        raise HTTPException(status_code=422, detail="Le message ne peut pas être vide.")
+    from sync_api import _encrypt_text
+    row = ManageInkStoreMessage(
+        store_id=store_id,
+        sender_crypt_id=identity["crypt_id"],
+        sender_name=member.full_name or member.email or "Employé",
+        sender_role=member.role,
+        body_encrypted=_encrypt_text(text_value),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        "message": {
+            "id": row.id,
+            "sender_crypt_id": row.sender_crypt_id,
+            "sender_name": row.sender_name,
+            "sender_role": row.sender_role,
+            "text": text_value,
+            "created_at": row.created_at.isoformat() + "Z",
+        }
+    }
 
 @app.post("/api/identity/register", status_code=201)
 def crypt_register(data: CryptRegister, request: Request):

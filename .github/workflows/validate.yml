@@ -57,7 +57,7 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v8' app/sw.js
+          grep -q 'manageink-shell-v9' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
           grep -q '/app-static/sync.js' app/index.html
@@ -78,6 +78,11 @@ jobs:
           grep -q '/api/llink/chat' main.py
           grep -q 'MANAGEINK_LLINK_SSO_SECRET' main.py
           grep -q '/api/llink/chat' app/index.html
+          grep -q '/api/stores/' app/index.html
+          grep -q 'manageink_store_messages' main.py
+          grep -q 'ManageInkStoreMessage' main.py
+          grep -q '_encrypt_text' main.py
+          grep -q 'CURRENT_SCHEMA_VERSION = 8' main.py
           grep -q 'X-ManageInk-CSRF' app/index.html
           grep -q 'X-ManageInk-CSRF' app/sync.js
           grep -q 'business_engine' main.py

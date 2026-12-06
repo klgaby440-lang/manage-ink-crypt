@@ -374,6 +374,7 @@ function miActivateLocalStore(workspace,store){
   D.s=D.s||{};D.s={shop:store.name,tel:D.s.tel||"",adr:D.s.adr||"",cur:store.currency==="CDF"?"FC":store.currency,pin:D.s.pin||"",lock:D.s.lock||0};
   miStorageKey=key;
   chat=[];
+  miTeamMessages=[];miTeamAfterId=0;
 }
 
 let ssort='n',home=1,ring=0,fo=0,fr=0,sq='',sf='all',sec='inv',tab=0,sel=null,rc=[],chat=[],calc='',ha=[];
