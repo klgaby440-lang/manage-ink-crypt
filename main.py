@@ -158,7 +158,7 @@ class ManageInkSchemaMigration(Base):
     applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 
 # Initialisation des tables PostgreSQL
@@ -173,16 +173,25 @@ def initialize_database():
     missing = sorted(required_tables - set(inspect(engine).get_table_names()))
     if missing:
         raise RuntimeError("Tables PostgreSQL manquantes : " + ", ".join(missing))
+    device_columns = {column["name"] for column in inspect(engine).get_columns("manageink_sync_devices")}
+    if "approved_at" not in device_columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE manageink_sync_devices ADD COLUMN approved_at TIMESTAMP NULL"))
+            connection.execute(text(
+                "UPDATE manageink_sync_devices SET approved_at = COALESCE(last_seen_at, created_at) "
+                "WHERE revoked_at IS NULL AND approved_at IS NULL"
+            ))
+        print("ManageInk : approbation des appareils migrée · appareils existants conservés.", flush=True)
     db = SessionLocal()
     try:
         marker = db.query(ManageInkSchemaMigration).filter_by(version=CURRENT_SCHEMA_VERSION).first()
         if not marker:
             db.add(ManageInkSchemaMigration(
                 version=CURRENT_SCHEMA_VERSION,
-                description="CRYPT SSO, chiffrement des instantanés, synchronisation multi-appareils et intégrité"
+                description="CRYPT SSO, chiffrement, intégrité, révocation et approbation des appareils"
             ))
             db.commit()
-        print("ManageInk : schéma PostgreSQL vérifié · migration 6 enregistrée.", flush=True)
+        print("ManageInk : schéma PostgreSQL vérifié · migration 7 enregistrée.", flush=True)
     finally:
         db.close()
 

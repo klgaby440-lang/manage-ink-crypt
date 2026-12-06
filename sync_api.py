@@ -103,6 +103,7 @@ class ManageInkSyncDevice(Base):
     device_name = Column(String(100), nullable=False, default="Appareil")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    approved_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
 
 
@@ -164,6 +165,12 @@ class SyncDeviceRegister(BaseModel):
 
 
 class SyncDeviceRevoke(BaseModel):
+    store_id: str
+    actor_device_id: str
+    target_device_id: str
+
+
+class SyncDeviceApprove(BaseModel):
     store_id: str
     actor_device_id: str
     target_device_id: str
@@ -234,6 +241,8 @@ def _device(db, store_id, device_id, identity):
     row = db.query(ManageInkSyncDevice).filter_by(store_id=store_id, device_id=device_id).first()
     if not row or row.crypt_id != identity["crypt_id"] or row.revoked_at:
         raise HTTPException(status_code=403, detail="Cet appareil n'est pas enregistré ou a été révoqué.")
+    if not row.approved_at:
+        raise HTTPException(status_code=403, detail="Cet appareil attend l'approbation de l'administrateur.")
     row.last_seen_at = datetime.utcnow()
     return row
 
@@ -487,11 +496,21 @@ def sync_device(data: SyncDeviceRegister, identity: dict = Depends(current_crypt
         if row.crypt_id != identity["crypt_id"] or row.revoked_at:
             raise HTTPException(status_code=403, detail="Cet appareil est déjà utilisé ou révoqué.")
         row.device_name, row.last_seen_at = data.device_name.strip() or "Appareil", datetime.utcnow()
+        if not row.approved_at and member.role in ("owner", "admin", "manager_stock"):
+            row.approved_at = datetime.utcnow()
     else:
-        row = ManageInkSyncDevice(store_id=data.store_id, device_id=data.device_id, crypt_id=identity["crypt_id"], device_name=data.device_name.strip() or "Appareil")
+        trusted_role = member.role in ("owner", "admin", "manager_stock")
+        row = ManageInkSyncDevice(
+            store_id=data.store_id, device_id=data.device_id, crypt_id=identity["crypt_id"],
+            device_name=data.device_name.strip() or "Appareil",
+            approved_at=datetime.utcnow() if trusted_role else None
+        )
         db.add(row)
     db.commit()
-    return {"ok": True, "device_id": row.device_id, "role": member.role}
+    return {
+        "ok": True, "device_id": row.device_id, "role": member.role,
+        "status": "approved" if row.approved_at else "pending"
+    }
 
 
 @app.get("/api/sync/devices")
@@ -510,8 +529,31 @@ def sync_list_devices(store_id: str, identity: dict = Depends(current_crypt_iden
         "device_name": row.device_name,
         "member_name": members[row.crypt_id].full_name if row.crypt_id in members else "Membre inactif",
         "role": members[row.crypt_id].role if row.crypt_id in members else "inactive",
+        "status": "approved" if row.approved_at else "pending",
         "last_seen_at": row.last_seen_at.isoformat() if row.last_seen_at else None
     } for row in rows if row.crypt_id in members]}
+
+
+@app.post("/api/sync/devices/approve")
+def sync_approve_device(data: SyncDeviceApprove, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):
+    _store, member = _member(db, data.store_id, identity)
+    if not _is_admin(member):
+        raise HTTPException(status_code=403, detail="Seul l'administrateur peut autoriser un nouvel appareil.")
+    _device(db, data.store_id, data.actor_device_id, identity)
+    try:
+        uuid.UUID(data.target_device_id)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail="Identifiant de l'appareil cible invalide.")
+    target = db.query(ManageInkSyncDevice).filter_by(
+        store_id=data.store_id, device_id=data.target_device_id, revoked_at=None
+    ).with_for_update().first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Appareil introuvable ou révoqué.")
+    if target.approved_at:
+        return {"ok": True, "already_approved": True, "device_id": target.device_id}
+    target.approved_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "device_id": target.device_id, "status": "approved"}
 
 
 @app.post("/api/sync/devices/revoke")

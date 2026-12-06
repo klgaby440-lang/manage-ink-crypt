@@ -132,11 +132,14 @@
       state.deviceId = makeId();
       await writeState(state);
     }
-    await request("/api/sync/device", "POST", {
+    var registration = await request("/api/sync/device", "POST", {
       store_id: storeId(),
       device_id: state.deviceId,
       device_name: (navigator.userAgent || "Appareil ManageInk").slice(0, 100)
     });
+    if (registration.status === "pending") {
+      throw new Error("Cet appareil est en attente d'approbation par l'administrateur de la boutique.");
+    }
   }
   async function pull(state) {
     return request(
@@ -789,6 +792,21 @@
     }
   };
 
+  window.miSyncApproveDevice = async function (targetDeviceId) {
+    if (!admin()) return toast("Seul l'administrateur peut autoriser un nouvel appareil.");
+    if (!navigator.onLine) return toast("Connecte-toi pour autoriser cet appareil.");
+    var state = await readState();
+    if (!confirm("Autoriser cette nouvelle caisse à synchroniser les données de la boutique ?")) return;
+    try {
+      await request("/api/sync/devices/approve", "POST", {
+        store_id: storeId(), actor_device_id: state.deviceId, target_device_id: targetDeviceId
+      });
+      await refreshRegisteredDevices(true);
+      renderStatus();
+      toast("Appareil autorisé. La caisse peut maintenant synchroniser.");
+    } catch (error) { toast(error.message || "Autorisation impossible."); }
+  };
+
   window.miSyncRevokeDevice = async function (targetDeviceId) {
     if (!admin()) return toast("Seul l'administrateur peut révoquer un appareil.");
     if (!navigator.onLine) return toast("Connecte-toi pour révoquer cet appareil.");
@@ -888,10 +906,17 @@
           return '<div class="rw"><span><b>' + title + '</b><small class="mut" style="display:block">' +
             escapeHtml(device.role || "Membre") + ' · ' + lastSeen + (current ? ' · Cet appareil' : '') +
             '</small></span>' +
-            (admin() ? (current ? '<button class="b" disabled>Appareil actuel</button>' :
-              '<button class="b bad" type="button" data-mi-revoke-device="' + escapeHtml(device.device_id) + '">Révoquer</button>') : '') +
+            (admin() ? (device.status === "pending"
+              ? '<button class="b pr" type="button" data-mi-approve-device="' + escapeHtml(device.device_id) + '">Autoriser</button>'
+              : (current ? '<button class="b" disabled>Appareil actuel</button>' :
+                '<button class="b bad" type="button" data-mi-revoke-device="' + escapeHtml(device.device_id) + '">Révoquer</button>')) : '') +
             '</div>';
         }).join("") || '<p class="em">Aucun appareil enregistré.</p>';
+        deviceList.querySelectorAll("[data-mi-approve-device]").forEach(function (button) {
+          button.addEventListener("click", function () {
+            window.miSyncApproveDevice(button.getAttribute("data-mi-approve-device"));
+          });
+        });
         deviceList.querySelectorAll("[data-mi-revoke-device]").forEach(function (button) {
           button.addEventListener("click", function () {
             window.miSyncRevokeDevice(button.getAttribute("data-mi-revoke-device"));
@@ -935,7 +960,7 @@
       '<button class="b bad" type="button" onclick="miSyncResolveConflict(&quot;remote&quot;)">Remplacer par le serveur (copie locale conservée)</button></div></div>' +
       '<div class="sn">Réserves de stock par caisse</div>' +
       '<div class="cd" style="display:grid;gap:8px">' +
-      '<p class="mut">Les quotas sont réservés sur le stock commun du serveur. Une même unité ne peut pas être attribuée à deux caisses.</p>' +
+      '<p class="mut">Les quotas sont réservés sur le stock commun du serveur. Une nouvelle caisse de caissier doit être approuvée par un administrateur.</p>' +
       (canManageStock()
         ? '<label>Caisse destinataire<select id="mi-sync-target-device" style="margin-top:5px"><option value="">Chargement des caisses…</option></select></label>' +
           '<button class="b" type="button" onclick="miSyncRefreshDevices()">Actualiser les caisses</button>' +
