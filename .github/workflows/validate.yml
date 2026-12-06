@@ -24,7 +24,9 @@ jobs:
         run: |
           node --check app/offline.js
           node --check app/sw.js
+          node --check app/stock-navigation.js
           node --check app/sync.js
+          node tests/offline-sync-contract.test.cjs
           python - <<'PY'
           import base64
           import gzip
@@ -55,7 +57,7 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v6' app/sw.js
+          grep -q 'manageink-shell-v7' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
           grep -q '/app-static/sync.js' app/index.html

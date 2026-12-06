@@ -746,8 +746,8 @@ function miUpdateNetworkStatus() {
   const offline = !navigator.onLine;
   const localOnly = !!miActiveStore;
   host.textContent = offline
-    ? "Hors ligne · données conservées sur cet appareil"
-    : (localOnly ? "Données locales · synchronisation serveur prévue à l'étape 4" : "En ligne");
+    ? "Hors ligne · données conservées ici et synchronisées au retour du réseau"
+    : (localOnly ? "Synchronisation serveur activée · copie locale conservée sur cet appareil" : "En ligne");
   host.dataset.state = offline ? "offline" : (localOnly ? "local" : "online");
   host.hidden = !offline && !localOnly;
 }

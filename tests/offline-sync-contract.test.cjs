@@ -1,0 +1,26 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const index = fs.readFileSync(path.join(__dirname, "../app/index.html"), "utf8");
+const offline = fs.readFileSync(path.join(__dirname, "../app/offline.js"), "utf8");
+const sync = fs.readFileSync(path.join(__dirname, "../app/sync.js"), "utf8");
+const sw = fs.readFileSync(path.join(__dirname, "../app/sw.js"), "utf8");
+const stockNavigation = fs.readFileSync(path.join(__dirname, "../app/stock-navigation.js"), "utf8");
+
+assert.match(index, /business\.js"><\/script>\s*<script src="\/app-static\/stock-navigation\.js"><\/script>\s*<script src="\/app-static\/sync\.js"/);
+assert.match(stockNavigation, /aria-label="Retour"/);
+assert.match(stockNavigation, /home=2;fo=0;draw\(\)/);
+assert.doesNotMatch(offline, /synchronisation serveur prévue à l'étape 4/i);
+assert.match(offline, /synchronisation au retour du réseau/i);
+assert.match(sync, /miOfflineOutboxPut/);
+assert.match(sync, /miOfflineOutboxDelete/);
+assert.match(sync, /addEventListener\("online"/);
+assert.match(sync, /addEventListener\("offline"/);
+assert.match(sync, /miSyncResolveConflict/);
+assert.match(sw, /manageink-shell-v7/);
+assert.match(sw, /stock-navigation\.js/);
+assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
+assert.doesNotMatch(sw, /indexedDB\.deleteDatabase|localStorage\.clear\(/);
+
+console.log("ManageInk offline/PWA/navigation contracts: OK");
