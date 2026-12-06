@@ -59,7 +59,7 @@ jobs:
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v10' app/sw.js
+          grep -q 'manageink-shell-v11' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
           grep -q '/app-static/llink-bridge.js' app/index.html
