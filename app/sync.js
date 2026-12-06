@@ -219,35 +219,6 @@
     }
     return result;
   }
-  async function persistAndQueue() {
-    if (suppressQueue || !storeId() || !ctxKey() || !D || !D.s) {
-      return originalPersist.apply(this, arguments);
-    }
-    var prepared = await prepareBeforePersist();
-    try {
-      var result = await originalPersist.apply(this, arguments);
-      if (prepared) {
-        try {
-          if (!prepared.state.conflict && (prepared.state.initialized || admin())) {
-            await queueSnapshot(prepared.snapshot, prepared.state);
-          }
-          await writeState(prepared.state);
-          if (navigator.onLine && !prepared.state.conflict) {
-            if (busy) pushAgain = true;
-            else await miSyncPush();
-          }
-        } catch (queueError) {
-          setStatus("Données locales sauvegardées · mise en file à réessayer : " + (queueError.message || "erreur de stockage"));
-          console.warn("ManageInk outbox enqueue:", queueError);
-        }
-      }
-      return result;
-    } catch (error) {
-      if (prepared) await writeState(prepared.previousState).catch(function () {});
-      throw error;
-    }
-  }
-
   if (typeof window.miOfflinePersistNow === "function" && !window.__miSyncPersistWrapped) {
     originalPersist = window.miOfflinePersistNow;
     window.miOfflinePersistNow = persistAndQueue;
@@ -819,45 +790,39 @@
     var el = document.getElementById("mi-sync-status");
     if (!el || !ctxKey()) return;
     try {
-      if (canManageStock()) await refreshRegisteredDevices(false).catch(function () {});
       var state = await readState();
       var pending = await listOutbox();
-      el.textContent = state.conflict
-        ? "Conflit en cours de fusion · " + pending.length + " opération(s) conservées localement."
-        : (!navigator.onLine
-          ? "Hors ligne · " + pending.length + " opération(s) en attente sur cet appareil."
-          : "Synchronisation automatique active · révision " + (state.serverRevision || 0) + " · " + pending.length + " opération(s) en attente.");
+      if (state.conflict) {
+        el.textContent = "Conflit en cours de fusion · " + pending.length + " opération(s) conservées localement.";
+      } else if (!navigator.onLine) {
+        el.textContent = "Hors ligne · " + pending.length + " opération(s) en attente sur cet appareil.";
+      } else {
+        el.textContent = "Synchronisation automatique active · révision " +
+          (state.serverRevision || 0) + " · " + pending.length + " opération(s) en attente.";
+      }
       var actions = document.getElementById("mi-sync-conflict-actions");
       if (actions) actions.style.display = state.conflict && state.conflict.remoteSnapshot ? "flex" : "none";
-      var deviceSelect = document.getElementById("mi-sync-target-device");
-      if (deviceSelect && canManageStock()) {
-        var previousTarget = deviceSelect.value;
-        deviceSelect.innerHTML = registeredDevices.map(function (device) {
-          var title = (device.member_name || "Membre") + " — " + (device.device_name || "Appareil") +
-            " · " + (device.role || "membre");
-          return '<option value="' + escapeHtml(device.device_id) + '">' + escapeHtml(title) + '</option>';
-        }).join("") || '<option value="">Aucune caisse enregistrée</option>';
-        if (registeredDevices.some(function (device) { return device.device_id === previousTarget; })) {
-          deviceSelect.value = previousTarget;
-        } else if (state.deviceId && registeredDevices.some(function (device) { return device.device_id === state.deviceId; })) {
-          deviceSelect.value = state.deviceId;
-        }
-      }
       var deviceList = document.getElementById("mi-sync-device-list");
       if (deviceList && canManageStock()) {
-        deviceList.innerHTML = registeredDevices.map(function (device) {
+        var rows = registeredDevices.map(function (device) {
           var current = device.device_id === state.deviceId;
           var title = escapeHtml((device.member_name || "Membre") + " · " + (device.device_name || "Appareil"));
           var lastSeen = escapeHtml(device.last_seen_at || "Dernière connexion inconnue");
-          return '<div class="rw"><span><b>' + title + '</b><small class="mut" style="display:block">' +
+          var html = '<div class="rw"><span><b>' + title + '</b><small class="mut" style="display:block">' +
             escapeHtml(device.role || "Membre") + ' · ' + lastSeen + (current ? ' · Cet appareil' : '') +
-            '</small></span>' +
-            (admin() ? (device.status === "pending"
-              ? '<button class="b pr" type="button" data-mi-approve-device="' + escapeHtml(device.device_id) + '">Autoriser</button>'
-              : (current ? '<button class="b" disabled>Appareil actuel</button>' :
-                '<button class="b bad" type="button" data-mi-revoke-device="' + escapeHtml(device.device_id) + '">Révoquer</button>')) : '') +
-            '</div>';
-        }).join("") || '<p class="em">Aucun appareil enregistré.</p>';
+            '</small></span>';
+          if (admin() && device.status === "pending") {
+            html += '<button class="b pr" type="button" data-mi-approve-device="' +
+              escapeHtml(device.device_id) + '">Autoriser</button>';
+          } else if (admin() && !current) {
+            html += '<button class="b bad" type="button" data-mi-revoke-device="' +
+              escapeHtml(device.device_id) + '">Révoquer</button>';
+          } else if (current) {
+            html += '<button class="b" type="button" disabled>Appareil actuel</button>';
+          }
+          return html + '</div>';
+        });
+        deviceList.innerHTML = rows.join("") || '<p class="em">Aucun appareil enregistré.</p>';
         deviceList.querySelectorAll("[data-mi-approve-device]").forEach(function (button) {
           button.addEventListener("click", function () {
             window.miSyncApproveDevice(button.getAttribute("data-mi-approve-device"));
@@ -869,10 +834,9 @@
           });
         });
       }
-    } catch (_) {}
-  }
-
-    } catch (_) {}
+    } catch (error) {
+      console.warn("ManageInk status refresh:", error);
+    }
   }
 
   var originalSet0 = V.set0;
@@ -903,10 +867,6 @@
         : '');
     setTimeout(function(){renderStatus();if(canManageStock())refreshRegisteredDevices(true).then(renderStatus);if(admin())window.miPersonnelLoad(false);}, 0);
     return html;
-  };
-
-    setTimeout(function(){renderStatus();if(admin())window.miPersonnelLoad(false);}, 0);
-    return html
   };
 
   var originalEnterStore = window.miEnterStore;
