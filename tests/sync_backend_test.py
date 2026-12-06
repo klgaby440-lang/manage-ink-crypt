@@ -138,28 +138,20 @@ sync_api.sync_device(sync_api.SyncDeviceRegister(
 sync_api.sync_device(sync_api.SyncDeviceRegister(
     store_id=store_id, device_id=manager_device, device_name="Poste gestionnaire"
 ), manager_identity, db)
-cashier_registration = sync_api.sync_device(sync_api.SyncDeviceRegister(
-    store_id=store_id, device_id=cashier_device, device_name="Caisse 2"
-), cashier_identity, db)
-assert cashier_registration["status"] == "pending"
-try:
-    sync_api._device(db, store_id, cashier_device, cashier_identity)
-    raise AssertionError("A cashier device synchronized before approval.")
-except HTTPException as exc:
-    assert exc.status_code == 403
-    db.rollback()
 try:
     sync_api.sync_approve_device(sync_api.SyncDeviceApprove(
         store_id=store_id, actor_device_id=manager_device, target_device_id=cashier_device
     ), manager_identity, db)
-    raise AssertionError("A stock manager was allowed to approve a cashier device.")
+    raise AssertionError("A stock manager was allowed to approve another device.")
 except HTTPException as exc:
     assert exc.status_code == 403
     db.rollback()
-approval = sync_api.sync_approve_device(sync_api.SyncDeviceApprove(
-    store_id=store_id, actor_device_id=admin_device, target_device_id=cashier_device
-), admin_identity, db)
-assert approval["status"] == "approved"
+
+# A cashier already linked as an active store member receives an approved local device automatically.
+cashier_registration = sync_api.sync_device(sync_api.SyncDeviceRegister(
+    store_id=store_id, device_id=cashier_device, device_name="Caisse 2"
+), cashier_identity, db)
+assert cashier_registration["status"] == "approved"
 sync_api._device(db, store_id, cashier_device, cashier_identity)
 
 base_snapshot = {
