@@ -467,7 +467,7 @@ function act(k){
  const role=String(window.MANAGEINK_ACTIVE_STORE&&window.MANAGEINK_ACTIVE_STORE.role||'').toLowerCase();
  if(k==='a'){
   if(!['owner','admin','manager_stock'].includes(role))return toast('Les achats sont réservés au gestionnaire de stock ou à l’administrateur.');
-  ask('Nouvel achat','Quantité',1,n=>{
+  ask('Nouvel achat','Quantité',1,async n=>{
    if(!Number.isSafeInteger(n)||n<=0)return toast('Quantité invalide');
    const unitPrice=Number(p.a||0);
    if(!Number.isFinite(unitPrice)||unitPrice<=0)return toast('Le coût d’achat moyen de cet article est invalide.');
@@ -484,7 +484,19 @@ function act(k){
    D.transactions.unshift(transaction);
    D.movements.unshift(movement);
    D.pu.unshift({id:purchaseId,transactionId,productId:p.id,n:p.n,q:n,unitPrice,t:total,d,h});
-   save();draw();bar();toast('Achat enregistré sur cet appareil');
+   try{
+    save();
+    if(typeof window.miOfflinePersistNow==="function")await window.miOfflinePersistNow();
+    draw();bar();toast('Achat enregistré sur cet appareil');
+   }catch(error){
+    p.q=stockBefore;
+    D.transactions=D.transactions.filter(row=>row.id!==transactionId);
+    D.movements=D.movements.filter(row=>row.id!==movementId);
+    D.pu=D.pu.filter(row=>row.id!==purchaseId);
+    save();
+    if(typeof window.miOfflinePersistNow==="function")await window.miOfflinePersistNow().catch(function(){});
+    draw();bar();toast('L’achat n’a pas pu être sauvegardé localement : '+(error&&error.message||'erreur de stockage'));
+   }
   });
   return;
  }
