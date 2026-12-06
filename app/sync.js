@@ -902,10 +902,6 @@
     return html;
   };
 
-    setTimeout(function(){renderStatus();if(admin())window.miPersonnelLoad(false);}, 0);
-    return html
-  };
-
   var originalEnterStore = window.miEnterStore;
   window.miEnterStore = async function () {
     syncReady = false;
