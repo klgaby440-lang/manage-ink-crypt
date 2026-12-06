@@ -1,9 +1,10 @@
-const CACHE_NAME = "manageink-shell-v9";
+const CACHE_NAME = "manageink-shell-v10";
 const APP_SHELL = [
   "/",
   "/app-static/manifest.webmanifest",
   "/app-static/offline.js",
   "/app-static/business.js",
+  "/app-static/llink-bridge.js",
   "/app-static/stock-navigation.js",
   "/app-static/sync.js",
   "/app-static/icons/manageink.svg"
@@ -60,6 +61,7 @@ self.addEventListener("fetch", event => {
       // une ancienne version de l'interface ne doit pas rester bloquée dans le cache.
       const mustRefresh = url.pathname.endsWith("/offline.js") ||
         url.pathname.endsWith("/business.js") ||
+        url.pathname.endsWith("/llink-bridge.js") ||
         url.pathname.endsWith("/stock-navigation.js") ||
         url.pathname.endsWith("/sync.js") ||
         url.pathname.endsWith("/manifest.webmanifest");
