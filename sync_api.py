@@ -577,7 +577,7 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
                     if lease.remaining_qty == 0:
                         lease.status = "consumed"
                 revision = state.revision + 1
-                state.revision, state.payload_json, state.checksum = revision, raw, checksum
+                state.revision, state.payload_json, state.checksum = revision, _encrypt_text(raw), checksum
                 state.updated_at = datetime.utcnow()
 
             summary = {
