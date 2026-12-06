@@ -464,27 +464,10 @@ function ask(t,l,v,cb){ask.cb=cb;const d=$('#dg');d.innerHTML=`<h3>${t}</h3><lab
 function act(k){
  const p=D.p.find(x=>x.id==sel);
  if(!p)return toast('Sélectionne d’abord un produit.');
- const role=String(window.MANAGEINK_ACTIVE_STORE&&window.MANAGEINK_ACTIVE_STORE.role||'').toLowerCase();
  if(k==='a'){
-  if(!['owner','admin','manager_stock'].includes(role))return toast('Les achats sont réservés au gestionnaire de stock ou à l’administrateur.');
   ask('Nouvel achat','Quantité',1,n=>{
-   if(!Number.isSafeInteger(n)||n<=0)return toast('Quantité invalide');
-   const unitPrice=Number(p.a||0);
-   if(!Number.isFinite(unitPrice)||unitPrice<=0)return toast('Le coût d’achat moyen de cet article est invalide.');
-   const stockBefore=Number(p.q||0),stockAfter=stockBefore+n,total=n*unitPrice;
-   const[d,h]=now(),at=new Date().toISOString();
-   const transactionId=crypto.randomUUID(),movementId=crypto.randomUUID(),purchaseId=crypto.randomUUID();
-   const line={productId:p.id,productName:p.n,qty:n,unitPrice,costUnit:unitPrice,total,delta:n,stockBefore,stockAfter};
-   const transaction={id:transactionId,type:'purchase',lines:[line],total,date:d,time:h,at};
-   const movement={id:movementId,transactionId,productId:p.id,productName:p.n,qty:n,delta:n,unitPrice,costUnit:unitPrice,total,stockBefore,stockAfter,date:d,time:h,at};
-   D.transactions=Array.isArray(D.transactions)?D.transactions:[];
-   D.movements=Array.isArray(D.movements)?D.movements:[];
-   D.pu=Array.isArray(D.pu)?D.pu:[];
-   p.q=stockAfter;
-   D.transactions.unshift(transaction);
-   D.movements.unshift(movement);
-   D.pu.unshift({id:purchaseId,transactionId,productId:p.id,n:p.n,q:n,unitPrice,t:total,d,h});
-   save();draw();bar();toast('Achat enregistré sur cet appareil');
+   if(!(n>0))return toast('Quantité invalide');
+   const[d,h]=now();p.q+=n;D.pu.unshift({n:p.n,q:n,t:n*p.a,h,d});save();draw();bar();toast('Achat enregistré')
   });
   return;
  }
@@ -500,8 +483,6 @@ function act(k){
 };
 function miSaleSaveTotal(){
  const p=D.p.find(x=>x.id==sel);
- const role=String(window.MANAGEINK_ACTIVE_STORE&&window.MANAGEINK_ACTIVE_STORE.role||'').toLowerCase();
- if(!['owner','admin','manager_stock','cashier'].includes(role))return toast('Accès à la vente réservé aux membres actifs de la boutique.');
  const quantity=Number($('#mi-sale-qty')&&$('#mi-sale-qty').value);
  const total=Number($('#mi-sale-total')&&$('#mi-sale-total').value);
  if(!p)return toast('Produit introuvable.');

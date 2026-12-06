@@ -872,6 +872,9 @@
     } catch (_) {}
   }
 
+    } catch (_) {}
+  }
+
   var originalSet0 = V.set0;
   V.set0 = function () {
     var html = originalSet0() +
@@ -900,6 +903,10 @@
         : '');
     setTimeout(function(){renderStatus();if(canManageStock())refreshRegisteredDevices(true).then(renderStatus);if(admin())window.miPersonnelLoad(false);}, 0);
     return html;
+  };
+
+    setTimeout(function(){renderStatus();if(admin())window.miPersonnelLoad(false);}, 0);
+    return html
   };
 
   var originalEnterStore = window.miEnterStore;
