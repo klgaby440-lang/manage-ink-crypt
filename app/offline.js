@@ -6,6 +6,52 @@ let miOfflineSaveTimer = null;
 let miOfflineCurrent = false;
 let miHasLocalPin = false;
 let miDeferredInstallPrompt = null;
+let miOfflinePersistenceGranted = false;
+let miOfflinePersistenceChecked = false;
+
+async function miOfflineEnsurePersistence(requestPermission) {
+  const storage = navigator.storage;
+  if (!storage) {
+    miOfflinePersistenceChecked = true;
+    miOfflinePersistenceGranted = false;
+    return false;
+  }
+  try {
+    let granted = false;
+    if (requestPermission && typeof storage.persist === "function") {
+      // Call persist before the first await so a settings button or setup form
+      // can provide the browser's required user activation.
+      const pending = storage.persist();
+      granted = !!(await pending);
+    } else if (typeof storage.persisted === "function") {
+      granted = !!(await storage.persisted());
+    }
+    miOfflinePersistenceGranted = granted;
+    miOfflinePersistenceChecked = true;
+    await miOfflineMetaPut("storage_persistence", {
+      granted: granted,
+      checkedAt: Date.now(),
+      requested: !!requestPermission
+    }).catch(() => {});
+    return granted;
+  } catch (error) {
+    miOfflinePersistenceChecked = true;
+    miOfflinePersistenceGranted = false;
+    console.info("ManageInk : protection du stockage local non confirmée.", error);
+    return false;
+  }
+}
+
+window.miOfflineRequestPersistence = async function() {
+  const granted = await miOfflineEnsurePersistence(true);
+  if (granted) {
+    toast("Le navigateur a accordé la conservation du stockage ManageInk.");
+  } else {
+    toast("Le navigateur n'a pas confirmé la protection. Gardez aussi une sauvegarde JSON.");
+  }
+  if (!home) draw();
+  return granted;
+};
 
 function miOfflineOpenDb() {
   if (!("indexedDB" in window)) return Promise.reject(new Error("IndexedDB indisponible"));
@@ -343,6 +389,7 @@ window.miEnterStore = async function(workspace, store, offline = false) {
       delete document.body.dataset.offline;
       miUpdateNetworkStatus();
     }
+    if (!miHasLocalPin) miEnsureOfflineAccessPin();
   } catch (error) {
     const target = document.getElementById("mi-hub-error");
     if (target) target.textContent = error.message || "Impossible d'ouvrir cet espace local.";
@@ -393,6 +440,40 @@ window.miAfterLogin = async function() {
   }
 };
 
+function miEnsureOfflineAccessPin() {
+  if (miHasLocalPin || !navigator.onLine) return;
+  const fields =
+    '<label>Créer un code PIN local (4 à 8 chiffres)</label>' +
+    '<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required>' +
+    '<label>Confirmer le code PIN</label>' +
+    '<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required>';
+  miPanel(
+    "Activer l'accès hors ligne",
+    "Vos données sont conservées dans la base locale de cet appareil, sans expiration automatique. Créez un PIN pour les retrouver même après plusieurs semaines sans connexion ou lorsque votre session CRYPT aura expiré.",
+    fields,
+    "Enregistrer et activer",
+    async form => {
+      const pin = String(form.get("pin") || "");
+      const confirmation = String(form.get("pin_confirm") || "");
+      if (!/^\\d{4,8}$/.test(pin)) throw new Error("Le PIN doit contenir 4 à 8 chiffres.");
+      if (pin !== confirmation) throw new Error("Les deux codes PIN ne correspondent pas.");
+      const persistenceRequest = miOfflineEnsurePersistence(true);
+      await miOfflineSetPin(pin, miStorageKey);
+      miHasLocalPin = true;
+      const persistent = await persistenceRequest;
+      await miOfflinePersistNow();
+      await miOfflineMaybeBackup(true);
+      document.getElementById("mi-auth").classList.remove("on");
+      toast(persistent
+        ? "Accès hors ligne activé · stockage protégé sur cet appareil."
+        : "Accès hors ligne activé · exportez aussi une sauvegarde JSON.");
+      draw();
+    },
+    "Se déconnecter",
+    () => window.miLogout()
+  );
+}
+
 function miShowOfflineGate(cached) {
   const html = '<label>Code PIN local</label><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="current-password" required>';
   miPanel(
@@ -434,6 +515,7 @@ window.miInitOfflineFirst = async function() {
   if (app) app.style.display = "none";
   try {
     await miOfflineOpenDb();
+    await miOfflineEnsurePersistence(false);
   } catch (error) {
     console.warn("ManageInk IndexedDB indisponible; stockage local de secours activé.", error);
   }
@@ -517,10 +599,14 @@ V.set0 = function() {
 
     <div class="sn">Stockage et sauvegardes locales</div>
     <div class="cd" style="display:grid;gap:8px">
-      <div class="rw"><span class="mut">Stockage principal</span><b>IndexedDB</b></div>
+      <div class="rw"><span class="mut">Stockage principal</span><b>Base locale IndexedDB</b></div>
+      <div class="rw"><span class="mut">Conservation locale</span><b>Sans expiration automatique</b></div>
+      <div class="rw"><span class="mut">Protection contre l’effacement automatique</span><b>${miOfflinePersistenceGranted ? "Accordée par le navigateur" : "Non confirmée"}</b></div>
       <div class="rw"><span class="mut">Connexion</span><b>${network}</b></div>
-      <div class="rw"><span class="mut">Synchronisation serveur</span><b>Voir la section de synchronisation ci-dessous</b></div>
-      <div class="rw"><span class="mut">Sauvegarde automatique</span><b>Une fois par jour</b></div>
+      <div class="rw"><span class="mut">Synchronisation serveur</span><b>Optionnelle pour travailler hors ligne</b></div>
+      <div class="rw"><span class="mut">Sauvegarde automatique</span><b>Une fois par jour · 14 derniers points de restauration</b></div>
+      <p class="mut" style="font-size:12px">La base locale reste sur cet appareil même si vous ne vous connectez pas pendant deux mois. Elle n'est pas effacée à l'expiration du cookie CRYPT.</p>
+      <button class="b" type="button" onclick="miOfflineRequestPersistence()">Protéger le stockage de cet appareil</button>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="b" type="button" onclick="miSettingsMakeBackup()">Créer une sauvegarde maintenant</button>
         <button class="b" type="button" onclick="miSettingsRestore()">Restaurer la dernière sauvegarde</button>
