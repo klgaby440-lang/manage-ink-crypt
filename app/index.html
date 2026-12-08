@@ -615,9 +615,20 @@ async function miSaleSaveTotal(){
 }
 function pedit(){const p=D.p.find(x=>x.id==sel);ask('Prix de vente de « '+p.n+' »','Nouveau prix ('+D.s.cur+')',p.v,x=>{if(!(x>0))return toast('Prix invalide');p.v=x;save();draw();toast('Prix modifié')})}
 function del(){const p=D.p.find(x=>x.id==sel);ask('Supprimer « '+p.n+' » ?','Saisissez 1 pour confirmer',0,n=>{if(n!=1)return;D.p=D.p.filter(x=>x.id!=sel);sel=null;save();draw();toast('Produit supprimé')})}
-V.inv1=()=>`<h2>Enregistrer un nouveau produit</h2><div class="cd" style="max-width:560px">${[['Nom du produit','text','Nom du produit'],['Quantité initiale','number','ex: 100'],['Seuil critique','number','ex: 5'],['Prix d’achat unitaire','number','ex: 15000'],['Prix de vente unitaire','number','ex: 20000']].map((f,i)=>`<label>${f[0]}</label><input id="f${i}" type="${f[1]}" oninput="mgc()" placeholder="${f[2]}">`).join('')}<div class="tot"><span class="mut">Marge unitaire</span><b id="mg">—</b></div><button class="b pr w" onclick="addp()">${ic('plus')}Ajouter le produit</button></div>`;
+const MI_PRODUCT_DRAFT_PREFIX="manageink_product_draft_v1_";
+function miProductDraftStorageKey(){return MI_PRODUCT_DRAFT_PREFIX+miStorageKey}
+function miProductDraftValues(){
+ try{const value=JSON.parse(LS[miProductDraftStorageKey()]||"[]");return Array.isArray(value)?value.slice(0,5).map(item=>String(item??"")):[]}
+ catch(_){return[]}
+}
+function miProductDraftUpdate(){
+ const values=Array.from({length:5},(_,i)=>String($('#f'+i)?.value??""));
+ try{LS[miProductDraftStorageKey()]=JSON.stringify(values)}catch(error){console.warn("ManageInk product draft:",error)}
+}
+function miProductDraftClear(){try{delete LS[miProductDraftStorageKey()]}catch(_){}}
+V.inv1=()=>{const draft=miProductDraftValues();return `<h2>Enregistrer un nouveau produit</h2><div class="cd" style="max-width:560px">${[['Nom du produit','text','Nom du produit'],['Quantité initiale','number','ex: 100'],['Seuil critique','number','ex: 5'],['Prix d’achat unitaire','number','ex: 15000'],['Prix de vente unitaire','number','ex: 20000']].map((f,i)=>`<label>${f[0]}</label><input id="f${i}" type="${f[1]}" value="${miEscape(draft[i]??'')}" oninput="mgc();miProductDraftUpdate()" onchange="miProductDraftUpdate()" onblur="miProductDraftUpdate()" placeholder="${f[2]}">`).join('')}<div class="tot"><span class="mut">Marge unitaire</span><b id="mg">—</b></div><button class="b pr w" onclick="addp()">${ic('plus')}Ajouter le produit</button></div>`};
 function mgc(){const a=+$('#f3').value,v=+$('#f4').value;$('#mg').textContent=v?fm(v-a)+' ('+((v-a)/v*100).toFixed(0)+' %)':'—'}
-function addp(){const v=[0,1,2,3,4].map(i=>$('#f'+i).value.trim());if(D.p.some(p=>p.n.toLowerCase()==v[0].toLowerCase()))return toast('Ce produit existe déjà');if(!v[0]||v.slice(1).some(x=>x===''||+x<0))return toast('Remplissez tous les champs');D.p.push({id:Math.max(0,...D.p.map(p=>p.id))+1,n:v[0],q:+v[1],t:+v[2],a:+v[3],v:+v[4]});save();tab=0;draw();toast('Produit ajouté')}
+function addp(){const v=[0,1,2,3,4].map(i=>$('#f'+i).value.trim());if(D.p.some(p=>p.n.toLowerCase()==v[0].toLowerCase()))return toast('Ce produit existe déjà');if(!v[0]||v.slice(1).some(x=>x===''||+x<0))return toast('Remplissez tous les champs');D.p.push({id:Math.max(0,...D.p.map(p=>p.id))+1,n:v[0],q:+v[1],t:+v[2],a:+v[3],v:+v[4]});save();miProductDraftClear();tab=0;draw();toast('Produit ajouté')}
 /* ---- Reçu ---- */
 const pad=(s,n,r)=>r?String(s).padStart(n):String(s).padEnd(n),rsum=()=>rc.reduce((s,r)=>s+r.q*r.u,0);
 const eq=t=>esc(t).replace(/"/g,'&quot;'),RF={cl:'',tel:'',pay:'Espèces',give:'',desc:'',cash:'Admin',send:true};let RQ='',RP='Tous';
