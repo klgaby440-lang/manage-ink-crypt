@@ -654,14 +654,18 @@ assert inactive.status == "active"
 
 
 # /api/health is a readiness check and must return a failure if PostgreSQL is down.
-from fastapi.testclient import TestClient
-with TestClient(main.app) as health_client:
-    ready = health_client.get("/api/health")
-    assert ready.status_code == 200, ready.text
-    original_connect = main.engine.connect
-    main.engine.connect = lambda: (_ for _ in ()).throw(RuntimeError("database offline"))
+ready = main.health()
+assert ready["status"] == "ok" and ready["database"] == "connected"
+original_connect = main.engine.connect
+main.engine.connect = lambda: (_ for _ in ()).throw(RuntimeError("database offline"))
+try:
     try:
-        unavailable = health_client.get("/api/health")
-        assert unavailable.status_code == 503, unavailable.text
-    finally:
-        main.engine.connect = original_connect
+        main.health()
+        raise AssertionError("/api/health reported success while PostgreSQL was unavailable.")
+    except HTTPException as exc:
+        assert exc.status_code == 503
+finally:
+    main.engine.connect = original_connect
+
+wake_response = main.wake()
+assert wake_response.status_code == 204
