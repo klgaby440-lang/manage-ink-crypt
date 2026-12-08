@@ -631,6 +631,12 @@ assert platform_report["stores_active"] == 1
 assert platform_report["unique_active_users"] == 3
 assert platform_report["unique_products"] >= 1
 assert any(row["name"] == "Peinture" and row["currency"] == "CDF" for row in platform_report["products"])
+assert platform_report["sales_count_total"] == 2
+assert platform_report["purchase_count_total"] == 1
+assert platform_report["commercial_by_currency"]["CDF"]["sales_amount"] == 43
+assert platform_report["commercial_by_currency"]["CDF"]["purchase_amount"] == 24
+assert platform_report["commercial_by_currency"]["CDF"]["inventory_purchase_value"] > 0
+assert platform_report["commercial_by_currency"]["CDF"]["inventory_sale_value"] > 0
 assert "store_id" not in platform_report
 assert "owner_crypt_id" not in json.dumps(platform_report)
 assert '"crypt_id"' not in json.dumps(platform_report)

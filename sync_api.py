@@ -1026,14 +1026,41 @@ def manageink_platform_console_overview(
     backups = db.query(ManageInkSyncBackup).filter(ManageInkSyncBackup.store_id.in_(store_ids)).all() if store_ids else []
     store_currency = {row.id: str(row.currency or "—").upper() for row in stores}
     products, product_records, invalid_snapshots = {}, 0, 0
+    commerce = {}
+    sales_count_total = purchase_count_total = open_debts_count_total = 0
+
+    def currency_bucket(currency):
+        return commerce.setdefault(currency, {
+            "sales_count": 0, "sales_amount": 0.0,
+            "purchase_count": 0, "purchase_amount": 0.0,
+            "returns_count": 0, "returns_amount": 0.0,
+            "open_debts_count": 0, "open_debt_amount": 0.0,
+            "inventory_purchase_value": 0.0, "inventory_sale_value": 0.0,
+            "products_count": 0, "last_transaction_at": None,
+        })
+
+    def numeric(value):
+        try:
+            result = float(value or 0)
+            return result if isFinite(result) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
     for state in states:
         try:
             snapshot = json.loads(_decrypt_text(state.payload_json))
         except Exception:
             invalid_snapshots += 1
             continue
+        if not isinstance(snapshot, dict):
+            invalid_snapshots += 1
+            continue
         currency = store_currency.get(state.store_id, "—")
-        for product in snapshot.get("p", []) if isinstance(snapshot, dict) else []:
+        bucket = currency_bucket(currency)
+        products_in_snapshot = snapshot.get("p", [])
+        if not isinstance(products_in_snapshot, list):
+            products_in_snapshot = []
+        for product in products_in_snapshot:
             if not isinstance(product, dict) or not str(product.get("n") or "").strip():
                 continue
             product_records += 1
@@ -1059,6 +1086,69 @@ def manageink_platform_console_overview(
                 if int(product.get("q") or 0) <= int(product.get("t") or 0):
                     row["low_stock_records"] += 1
             except (TypeError, ValueError): pass
+
+        # Commercial totals stay separated by currency; never sum CDF and USD.
+        # Use the transaction journal when present, or history arrays for legacy snapshots.
+        transactions = snapshot.get("transactions")
+        if isinstance(transactions, list) and transactions:
+            for transaction in transactions:
+                if not isinstance(transaction, dict):
+                    continue
+                kind = str(transaction.get("type") or "").lower()
+                amount = numeric(transaction.get("total"))
+                if kind == "sale":
+                    bucket["sales_count"] += 1
+                    bucket["sales_amount"] += amount
+                elif kind == "purchase":
+                    bucket["purchase_count"] += 1
+                    bucket["purchase_amount"] += amount
+                elif kind == "return":
+                    bucket["returns_count"] += 1
+                    bucket["returns_amount"] += amount
+                if kind in ("sale", "purchase", "return", "loss"):
+                    transaction_at = str(transaction.get("at") or transaction.get("date") or "")
+                    if transaction_at and (
+                        bucket["last_transaction_at"] is None
+                        or transaction_at > bucket["last_transaction_at"]
+                    ):
+                        bucket["last_transaction_at"] = transaction_at
+        else:
+            for history_name, count_key, amount_key in (
+                ("sa", "sales_count", "sales_amount"),
+                ("pu", "purchase_count", "purchase_amount"),
+            ):
+                history = snapshot.get(history_name, [])
+                for item in history if isinstance(history, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    bucket[count_key] += 1
+                    bucket[amount_key] += numeric(item.get("t"))
+                    transaction_at = str(item.get("d") or "")
+                    if transaction_at and (
+                        bucket["last_transaction_at"] is None
+                        or transaction_at > bucket["last_transaction_at"]
+                    ):
+                        bucket["last_transaction_at"] = transaction_at
+
+        for debt in snapshot.get("db", []) if isinstance(snapshot.get("db"), list) else []:
+            if not isinstance(debt, dict):
+                continue
+            remaining = max(0.0, numeric(debt.get("m")))
+            if remaining:
+                bucket["open_debts_count"] += 1
+                bucket["open_debt_amount"] += remaining
+
+        bucket["products_count"] += sum(
+            1 for product in products_in_snapshot
+            if isinstance(product, dict) and str(product.get("n") or "").strip()
+        )
+        for product in products_in_snapshot:
+            if not isinstance(product, dict):
+                continue
+            quantity = max(0.0, numeric(product.get("q")))
+            bucket["inventory_purchase_value"] += quantity * max(0.0, numeric(product.get("a")))
+            bucket["inventory_sale_value"] += quantity * max(0.0, numeric(product.get("v")))
+
     product_rows = []
     for row in products.values():
         purchase, sale = row.pop("purchase_prices"), row.pop("sale_prices")
@@ -1071,6 +1161,15 @@ def manageink_platform_console_overview(
         product_rows.append(row)
     product_rows.sort(key=lambda row: (row["name"].casefold(), row["currency"]))
     latest_backup = max((row.created_at for row in backups if row.created_at), default=None)
+    for bucket in commerce.values():
+        for key in (
+            "sales_amount", "purchase_amount", "returns_amount", "open_debt_amount",
+            "inventory_purchase_value", "inventory_sale_value",
+        ):
+            bucket[key] = round(bucket[key], 2)
+        sales_count_total += bucket["sales_count"]
+        purchase_count_total += bucket["purchase_count"]
+        open_debts_count_total += bucket["open_debts_count"]
     return {
         "status": "ok", "generated_at": now.isoformat() + "Z",
         "stores_active": len(stores), "unique_active_users": unique_users,
@@ -1078,6 +1177,10 @@ def manageink_platform_console_overview(
         "stores_with_server_sync": len(states), "stores_without_server_sync": max(0, len(stores)-len(states)),
         "product_records": product_records, "unique_products": len(product_rows),
         "low_stock_product_records": sum(row["low_stock_records"] for row in product_rows),
+        "sales_count_total": sales_count_total,
+        "purchase_count_total": purchase_count_total,
+        "open_debts_count_total": open_debts_count_total,
+        "commercial_by_currency": commerce,
         "server_snapshot_backups": len(backups),
         "latest_snapshot_backup_at": latest_backup.isoformat() + "Z" if latest_backup else None,
         "unreadable_snapshots": invalid_snapshots, "products": product_rows[:1000],
