@@ -1083,12 +1083,10 @@ def leave_manageink_store(
         if remaining_admins == 0:
             raise HTTPException(status_code=409, detail="Vous êtes le dernier administrateur actif. Attribuez d'abord le rôle administrateur à un autre membre.")
 
+    # Membership status blocks all sync routes while the user has left.
+    # Keep device IDs intact so a voluntary rejoin can resume on trusted devices;
+    # administrative suspension and explicit device revocation still revoke them.
     member.status = "left"
-    devices = db.query(sync_api.ManageInkSyncDevice).filter_by(
-        store_id=store_id, crypt_id=identity["crypt_id"], revoked_at=None
-    ).all()
-    for device in devices:
-        device.revoked_at = datetime.utcnow()
 
     workspace_ids = [
         row.id for row in db.query(ManageInkWorkspace).filter_by(
