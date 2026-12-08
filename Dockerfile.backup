@@ -1,0 +1,16 @@
+FROM postgres:18-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir boto3 cryptography
+
+COPY scripts/backup_postgres.py /app/backup_postgres.py
+COPY scripts/restore_postgres_backup.py /app/restore_postgres_backup.py
+
+CMD ["python", "/app/backup_postgres.py"]
