@@ -686,8 +686,9 @@ db.flush()
 db.add(main.ManageInkWorkspaceStore(
     workspace_id=cashier_workspace.id, store_id=store_id, added_by_crypt_id=cashier_id
 ))
+cashier_rejoin_device_id = str(uuid.uuid4())
 cashier_sync_device = sync_api.ManageInkSyncDevice(
-    store_id=store_id, device_id=str(uuid.uuid4()), crypt_id=cashier_id,
+    store_id=store_id, device_id=cashier_rejoin_device_id, crypt_id=cashier_id,
     device_name="Téléphone du caissier", approved_at=datetime.utcnow()
 )
 db.add(cashier_sync_device)
@@ -696,7 +697,13 @@ left = main.leave_manageink_store(store_id, cashier_identity, db)
 left_member = db.query(main.ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=cashier_id).one()
 assert left["status"] == "left"
 assert left_member.status == "left"
-assert cashier_sync_device.revoked_at is not None
+assert cashier_sync_device.revoked_at is None
+try:
+    sync_api._member(db, store_id, cashier_identity)
+    raise AssertionError("A former member retained sync access after leaving.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
 assert db.query(main.ManageInkWorkspaceStore).filter_by(
     workspace_id=cashier_workspace.id, store_id=store_id
 ).count() == 0
@@ -708,6 +715,11 @@ assert left_member.status == "active"
 assert db.query(main.ManageInkWorkspaceStore).filter_by(
     workspace_id=cashier_workspace.id, store_id=store_id
 ).count() == 1
+resumed_device = sync_api.sync_device(
+    sync_api.SyncDeviceRegister(store_id=store_id, device_id=cashier_rejoin_device_id, device_name="Téléphone du caissier"),
+    cashier_identity, db
+)
+assert resumed_device["ok"] is True
 
 # The store owner cannot leave and strand the shop.
 try:
