@@ -7,6 +7,15 @@ const offline = fs.readFileSync(path.join(__dirname, "../app/offline.js"), "utf8
 const sync = fs.readFileSync(path.join(__dirname, "../app/sync.js"), "utf8");
 const sw = fs.readFileSync(path.join(__dirname, "../app/sw.js"), "utf8");
 const stockNavigation = fs.readFileSync(path.join(__dirname, "../app/stock-navigation.js"), "utf8");
+const backend = fs.readFileSync(path.join(__dirname, "../main.py"), "utf8");
+const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, "../vercel.json"), "utf8"));
+
+const vercelRewrites = Object.fromEntries(vercel.rewrites.map(rule => [rule.source, rule.destination]));
+assert.equal(vercelRewrites["/api/:path*"], "https://manageink.onrender.com/api/:path*");
+assert.equal(vercelRewrites["/app-static/:path*"], "https://manageink.onrender.com/app-static/:path*");
+assert.equal(vercelRewrites["/sw.js"], "https://manageink.onrender.com/sw.js");
+assert.match(backend, /"https:\/\/manage-ink-crypt\.vercel\.app"/);
+assert.match(backend, /allow_origins=sorted\(MANAGEINK_ALLOWED_ORIGINS\)/);
 
 assert.ok(index.includes('<script src="/app-static/business.js"></script>\n<script src="/app-static/llink-bridge.js"></script>\n<script src="/app-static/stock-navigation.js"></script>\n<script src="/app-static/sync.js"></script>'));
 assert.ok(index.includes('window.MI_REMOTE_LLINK={tools0:V.tools0,say:window.say,quick:window.qk};'));

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://manageink.onrender.com/api/:path*"
+    },
+    {
+      "source": "/app-static/:path*",
+      "destination": "https://manageink.onrender.com/app-static/:path*"
+    },
+    {
+      "source": "/sw.js",
+      "destination": "https://manageink.onrender.com/sw.js"
+    }
+  ]
+}
