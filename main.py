@@ -891,8 +891,15 @@ def join_manageink_store(
     member = db.query(ManageInkStoreMember).filter_by(
         store_id=store.id, crypt_id=identity["crypt_id"]
     ).first()
-    if member and member.status != "active":
-        raise HTTPException(status_code=403, detail="Votre accès à cette boutique n'est pas actif.")
+    if member and member.status == "left":
+        if store.owner_crypt_id == identity["crypt_id"]:
+            raise HTTPException(status_code=409, detail="Le propriétaire doit transférer la propriété avant de quitter la boutique.")
+        member.status = "active"
+        member.role = "cashier"
+        member.email = identity.get("email", "")
+        member.full_name = identity.get("full_name", "")
+    elif member and member.status != "active":
+        raise HTTPException(status_code=403, detail="Votre accès à cette boutique a été suspendu par un administrateur.")
     if not member:
         member = ManageInkStoreMember(
             store_id=store.id, crypt_id=identity["crypt_id"],
@@ -1046,6 +1053,62 @@ def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_id
 # Synchronisation hors ligne et contrôles des quotas multi-appareils.
 import sync_api  # noqa: F401 (enregistre les routes et modèles avant create_all)
 
+
+
+
+@app.post("/api/stores/{store_id}/leave")
+def leave_manageink_store(
+    store_id: str,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    """End this account's access to a shop without deleting shop or local device data."""
+    member = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Vous n'êtes pas membre actif de cette boutique.")
+    store = db.query(ManageInkStore).filter_by(id=store_id, is_active=1).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="Boutique introuvable.")
+    if store.owner_crypt_id == identity["crypt_id"] or member.role == "owner":
+        raise HTTPException(status_code=409, detail="Le propriétaire ne peut pas quitter sa boutique. Transférez d'abord la propriété.")
+    if member.role == "admin":
+        remaining_admins = db.query(ManageInkStoreMember).filter(
+            ManageInkStoreMember.store_id == store_id,
+            ManageInkStoreMember.status == "active",
+            ManageInkStoreMember.role.in_(("owner", "admin")),
+            ManageInkStoreMember.crypt_id != identity["crypt_id"],
+        ).count()
+        if remaining_admins == 0:
+            raise HTTPException(status_code=409, detail="Vous êtes le dernier administrateur actif. Attribuez d'abord le rôle administrateur à un autre membre.")
+
+    member.status = "left"
+    devices = db.query(sync_api.ManageInkSyncDevice).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], revoked_at=None
+    ).all()
+    for device in devices:
+        device.revoked_at = datetime.utcnow()
+
+    workspace_ids = [
+        row.id for row in db.query(ManageInkWorkspace).filter_by(
+            owner_crypt_id=identity["crypt_id"]
+        ).all()
+    ]
+    if workspace_ids:
+        links = db.query(ManageInkWorkspaceStore).filter(
+            ManageInkWorkspaceStore.store_id == store_id,
+            ManageInkWorkspaceStore.workspace_id.in_(workspace_ids),
+        ).all()
+        for link in links:
+            db.delete(link)
+
+    db.commit()
+    return {
+        "ok": True,
+        "status": "left",
+        "message": "Vous avez quitté la boutique. Les données de la boutique et les copies locales ne sont pas supprimées.",
+    }
 
 @app.put("/api/stores/{store_id}/members/{crypt_id}/status")
 def update_manageink_member_status(
