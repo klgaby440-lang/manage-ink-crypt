@@ -24,11 +24,23 @@ async function miCall(path, data, method) {
   }
   const response=await fetch(MI_API+path,{method:verb,credentials:"same-origin",headers,body:data?JSON.stringify(data):undefined});
   let result={};try{result=await response.json()}catch(e){throw new Error("Réponse illisible de ManageInk. Vérifiez les journaux du serveur.")};
-  if(!response.ok)throw new Error(result.detail||result.message||"La demande a échoué.");
+  if(!response.ok){
+    const message=result.detail||result.message||"La demande a échoué.";
+    if(response.status===401 && !path.startsWith("/api/identity/login") && !path.startsWith("/api/identity/register") && !path.startsWith("/api/identity/verify-email")){
+      window.miRequireReauth(message);
+    }
+    throw new Error(message);
+  }
   return result;
 }
-function miLoginView(){
-  miPanel("Connexion","Connectez-vous avec votre e-mail ou votre identifiant INK.",'<label>E-mail ou INK ID</label><input name="identifier" autocomplete="username" required><label>Mot de passe CRYPT</label><input name="password" type="password" autocomplete="current-password" required>','Se connecter',async f=>{await miCall("/api/identity/login",{identifier:f.get("identifier"),password:f.get("password")});await miAfterLogin()},"Créer un compte CRYPT",miRegisterView);
+let miReauthShown = false;
+window.miRequireReauth = function(reason) {
+  if (miReauthShown) return;
+  miReauthShown = true;
+  miLoginView(reason || "Votre session CRYPT a expiré. Reconnectez-vous pour reprendre la synchronisation. Vos données locales restent conservées.");
+};
+function miLoginView(reason){
+  miPanel("Connexion",reason || "Connectez-vous avec votre e-mail ou votre identifiant INK.",'<label>E-mail ou INK ID</label><input name="identifier" autocomplete="username" required><label>Mot de passe CRYPT</label><input name="password" type="password" autocomplete="current-password" required>','Se connecter',async f=>{await miCall("/api/identity/login",{identifier:f.get("identifier"),password:f.get("password")});await miAfterLogin()},"Créer un compte CRYPT",miRegisterView);
 }
 function miRegisterView(){
   miPanel("Créer un compte CRYPT","Votre mot de passe est transmis uniquement au serveur CRYPT.",'<label>Nom complet</label><input name="full_name" required minlength="2"><label>Adresse e-mail</label><input name="email" type="email" required><label>Téléphone international</label><input name="phone" placeholder="+243..." required><label>Mot de passe (10 caractères minimum)</label><input name="password" type="password" minlength="10" required><label>Pays</label><input name="country" value="RDC" required><label>Devise</label><select name="preferred_currency"><option value="CDF">CDF</option><option value="USD">USD</option></select>','Créer mon compte',async f=>{await miCall("/api/identity/register",Object.fromEntries(f.entries()));miVerifyView(f.get("email"))},"J'ai déjà un compte",miLoginView);
@@ -45,12 +57,22 @@ function miHub(title, subtitle, body){
 function miWorkspaceListView(){
   const workspaces=miSession?.workspaces||[];
   const cards=workspaces.map(w=>'<div class="mi-context-card"><div><b>'+miEscape(w.name)+'</b><small>'+w.stores.length+' boutique(s) associée(s)</small></div><button class="b pr" data-mi-open-workspace="'+miEscape(w.id)+'">Ouvrir</button></div>').join('');
-  miHub("Vos espaces de travail","Créez plusieurs espaces pour organiser vos activités. Chaque espace peut contenir une ou plusieurs boutiques.",'<div class="mi-context-list">'+(cards||'<div class="mi-empty">Aucun espace pour le moment. Créez votre premier espace pour commencer.</div>')+'</div><form id="mi-create-workspace" class="mi-inline-form"><label>Nom du nouvel espace</label><input name="name" required minlength="2" maxlength="100" placeholder="Ex. Magasin principal, Activité secondaire"><button class="b pr" type="submit">Créer un espace</button></form>');
+  miHub("Vos espaces de travail","Créez plusieurs espaces pour organiser vos activités. Chaque espace peut contenir une ou plusieurs boutiques.",'<div class="mi-context-list">'+(cards||'<div class="mi-empty">Aucun espace pour le moment. Créez votre premier espace pour commencer.</div>')+'</div><form id="mi-create-workspace" class="mi-inline-form"><label>Nom du nouvel espace</label><input name="name" required minlength="2" maxlength="100" placeholder="Ex. Magasin principal, Activité secondaire"><button class="b pr" type="submit">Créer un espace</button></form><form id="mi-accept-invite" class="mi-inline-form" style="margin-top:12px"><label>Accepter une invitation de boutique</label><input name="code" required autocomplete="off" placeholder="Code d’invitation communiqué par l’administrateur"><button class="b" type="submit">Accepter l’invitation</button></form>');
   document.querySelectorAll("[data-mi-open-workspace]").forEach(b=>b.onclick=()=>miWorkspaceView(b.dataset.miOpenWorkspace));
   document.getElementById("mi-create-workspace").onsubmit=async e=>{
     e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
     try{const result=await miCall("/api/workspaces",{name:new FormData(e.currentTarget).get("name")});await miRefreshSession();miWorkspaceView(result.workspace.id)}
     catch(err){document.getElementById("mi-hub-error").textContent=err.message}
+    finally{b.disabled=false}
+  };
+  document.getElementById("mi-accept-invite").onsubmit=async e=>{
+    e.preventDefault();const b=e.currentTarget.querySelector("button");b.disabled=true;
+    try{
+      const code=String(new FormData(e.currentTarget).get("code")||"").trim();
+      await miCall("/api/invitations/accept?code="+encodeURIComponent(code),{});
+      await miRefreshSession();miWorkspaceListView();
+      const target=document.getElementById("mi-hub-error");if(target)target.textContent="Invitation acceptée. La boutique est maintenant associée à votre compte.";
+    }catch(err){const target=document.getElementById("mi-hub-error");if(target)target.textContent=err.message}
     finally{b.disabled=false}
   };
 }
@@ -77,6 +99,7 @@ function miWorkspaceView(workspaceId){
 }
 async function miRefreshSession(){miSession=await miCall("/api/identity/session",null,"GET");miIdentity=miSession.account;return miSession}
 async function miAfterLogin(){
+  miReauthShown = false;
   await miRefreshSession();
   let last=null;try{last=JSON.parse(localStorage.getItem("mi_last_context")||"null")}catch(e){}
   if(last){
@@ -102,7 +125,18 @@ async function miInit(){
   document.getElementById("app").style.display="none";
   try{await miAfterLogin()}catch(e){miLoginView()}
 }
-document.addEventListener("DOMContentLoaded",()=>{if(typeof miInitOfflineFirst==="function")miInitOfflineFirst();else miInit()},{once:true});</script>
+function miWakeServices(){
+  const targets=[
+    {url:"/api/health",options:{method:"GET",cache:"no-store",credentials:"omit"}},
+    {url:"https://crypt-entreprise.onrender.com/api/health",options:{method:"GET",mode:"no-cors",cache:"no-store",credentials:"omit"}}
+  ];
+  targets.forEach(target=>{try{fetch(target.url,target.options).catch(()=>{});}catch(_){}});
+}
+document.addEventListener("DOMContentLoaded",()=>{
+  miWakeServices();
+  window.setInterval(miWakeServices,300000);
+  if(typeof miInitOfflineFirst==="function")miInitOfflineFirst();else miInit();
+},{once:true});</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Figtree:wght@400;500;600;700&display=swap"><style>
 *{box-sizing:border-box;margin:0}
 :root{--bg:#eef4f0;--cd:#fff;--bd:#d6e3da;--sl:#e3eee7;--fg:#10261a;--mu:#5b7366;--iv:#138a47;--it:#fff;--ok:#138a47;--bad:#d9402f;--wn:#b87800;--sb:#0f3a25;--ft:'Bricolage Grotesque',system-ui,sans-serif;color-scheme:light}
