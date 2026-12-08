@@ -1042,7 +1042,7 @@ def manageink_platform_console_overview(
     def numeric(value):
         try:
             result = float(value or 0)
-            return result if isFinite(result) else 0.0
+            return result if result == result and result not in (float("inf"), float("-inf")) else 0.0
         except (TypeError, ValueError):
             return 0.0
 
@@ -1087,8 +1087,8 @@ def manageink_platform_console_overview(
                     row["low_stock_records"] += 1
             except (TypeError, ValueError): pass
 
-        # Commercial totals stay separated by currency; never sum CDF and USD.
-        # Use the transaction journal when present, or history arrays for legacy snapshots.
+        # Commercial amounts remain separated by currency; CDF and USD are never added together.
+        # The canonical transaction journal wins; legacy snapshots use sales/purchase histories.
         transactions = snapshot.get("transactions")
         if isinstance(transactions, list) and transactions:
             for transaction in transactions:
@@ -1106,35 +1106,29 @@ def manageink_platform_console_overview(
                     bucket["returns_count"] += 1
                     bucket["returns_amount"] += amount
                 if kind in ("sale", "purchase", "return", "loss"):
-                    transaction_at = str(transaction.get("at") or transaction.get("date") or "")
-                    if transaction_at and (
-                        bucket["last_transaction_at"] is None
-                        or transaction_at > bucket["last_transaction_at"]
-                    ):
-                        bucket["last_transaction_at"] = transaction_at
+                    at = str(transaction.get("at") or transaction.get("date") or "")
+                    if at and (bucket["last_transaction_at"] is None or at > bucket["last_transaction_at"]):
+                        bucket["last_transaction_at"] = at
         else:
-            for history_name, count_key, amount_key in (
+            for name, count_key, amount_key in (
                 ("sa", "sales_count", "sales_amount"),
                 ("pu", "purchase_count", "purchase_amount"),
             ):
-                history = snapshot.get(history_name, [])
+                history = snapshot.get(name, [])
                 for item in history if isinstance(history, list) else []:
                     if not isinstance(item, dict):
                         continue
                     bucket[count_key] += 1
                     bucket[amount_key] += numeric(item.get("t"))
-                    transaction_at = str(item.get("d") or "")
-                    if transaction_at and (
-                        bucket["last_transaction_at"] is None
-                        or transaction_at > bucket["last_transaction_at"]
-                    ):
-                        bucket["last_transaction_at"] = transaction_at
+                    at = str(item.get("d") or "")
+                    if at and (bucket["last_transaction_at"] is None or at > bucket["last_transaction_at"]):
+                        bucket["last_transaction_at"] = at
 
         for debt in snapshot.get("db", []) if isinstance(snapshot.get("db"), list) else []:
             if not isinstance(debt, dict):
                 continue
             remaining = max(0.0, numeric(debt.get("m")))
-            if remaining:
+            if remaining > 0:
                 bucket["open_debts_count"] += 1
                 bucket["open_debt_amount"] += remaining
 
