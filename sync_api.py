@@ -2,6 +2,7 @@
 import base64
 import copy
 import hashlib
+import hmac
 import json
 import os
 import uuid
@@ -10,7 +11,7 @@ from typing import List
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Session
@@ -995,6 +996,93 @@ def sync_get_backup(backup_id: str, identity: dict = Depends(current_crypt_ident
         "snapshot": json.loads(_decrypt_text(row.payload_json))
     }
 
+
+
+
+@app.get("/api/platform/console/overview")
+def manageink_platform_console_overview(
+    platform_key: str = Header(default="", alias="X-ManageInk-Platform-Key"),
+    db: Session = Depends(get_db),
+):
+    """Anonymous cross-store business aggregates for the secured CRYPT Command Center."""
+    expected = os.getenv("MANAGEINK_PLATFORM_SECRET", "").strip()
+    if len(expected) < 32:
+        raise HTTPException(status_code=503, detail="La connexion de supervision CRYPT n'est pas configurée.")
+    if not platform_key or not hmac.compare_digest(platform_key, expected):
+        raise HTTPException(status_code=403, detail="Accès de supervision refusé.")
+    now = datetime.utcnow()
+    stores = db.query(ManageInkStore).filter_by(is_active=1).all()
+    store_ids = {row.id for row in stores}
+    active_members = db.query(ManageInkStoreMember).filter(
+        ManageInkStoreMember.store_id.in_(store_ids), ManageInkStoreMember.status == "active",
+    ).all() if store_ids else []
+    unique_users = len({row.crypt_id for row in active_members})
+    devices_active = db.query(ManageInkSyncDevice).filter(
+        ManageInkSyncDevice.store_id.in_(store_ids),
+        ManageInkSyncDevice.revoked_at.is_(None),
+        ManageInkSyncDevice.last_seen_at >= now - timedelta(minutes=5),
+    ).count() if store_ids else 0
+    states = db.query(ManageInkSyncState).filter(ManageInkSyncState.store_id.in_(store_ids)).all() if store_ids else []
+    backups = db.query(ManageInkSyncBackup).filter(ManageInkSyncBackup.store_id.in_(store_ids)).all() if store_ids else []
+    store_currency = {row.id: str(row.currency or "—").upper() for row in stores}
+    products, product_records, invalid_snapshots = {}, 0, 0
+    for state in states:
+        try:
+            snapshot = json.loads(_decrypt_text(state.payload_json))
+        except Exception:
+            invalid_snapshots += 1
+            continue
+        currency = store_currency.get(state.store_id, "—")
+        for product in snapshot.get("p", []) if isinstance(snapshot, dict) else []:
+            if not isinstance(product, dict) or not str(product.get("n") or "").strip():
+                continue
+            product_records += 1
+            name = str(product.get("n") or "").strip()
+            key = (name.casefold(), currency)
+            row = products.setdefault(key, {
+                "name": name, "currency": currency, "shops_count": 0,
+                "quantity_total": 0, "purchase_prices": [], "sale_prices": [],
+                "low_stock_records": 0, "records": 0,
+            })
+            row["shops_count"] += 1
+            row["quantity_total"] += max(0, int(product.get("q") or 0))
+            row["records"] += 1
+            try:
+                value = float(product.get("a") or 0)
+                if value > 0: row["purchase_prices"].append(value)
+            except (TypeError, ValueError): pass
+            try:
+                value = float(product.get("v") or 0)
+                if value > 0: row["sale_prices"].append(value)
+            except (TypeError, ValueError): pass
+            try:
+                if int(product.get("q") or 0) <= int(product.get("t") or 0):
+                    row["low_stock_records"] += 1
+            except (TypeError, ValueError): pass
+    product_rows = []
+    for row in products.values():
+        purchase, sale = row.pop("purchase_prices"), row.pop("sale_prices")
+        row["purchase_price_min"] = min(purchase) if purchase else None
+        row["purchase_price_max"] = max(purchase) if purchase else None
+        row["purchase_price_average"] = round(sum(purchase) / len(purchase), 2) if purchase else None
+        row["sale_price_min"] = min(sale) if sale else None
+        row["sale_price_max"] = max(sale) if sale else None
+        row["sale_price_average"] = round(sum(sale) / len(sale), 2) if sale else None
+        product_rows.append(row)
+    product_rows.sort(key=lambda row: (row["name"].casefold(), row["currency"]))
+    latest_backup = max((row.created_at for row in backups if row.created_at), default=None)
+    return {
+        "status": "ok", "generated_at": now.isoformat() + "Z",
+        "stores_active": len(stores), "unique_active_users": unique_users,
+        "active_memberships": len(active_members), "devices_seen_last_5m": devices_active,
+        "stores_with_server_sync": len(states), "stores_without_server_sync": max(0, len(stores)-len(states)),
+        "product_records": product_records, "unique_products": len(product_rows),
+        "low_stock_product_records": sum(row["low_stock_records"] for row in product_rows),
+        "server_snapshot_backups": len(backups),
+        "latest_snapshot_backup_at": latest_backup.isoformat() + "Z" if latest_backup else None,
+        "unreadable_snapshots": invalid_snapshots, "products": product_rows[:1000],
+        "privacy": "Données agrégées : aucun identifiant de boutique, propriétaire ou employé n'est exposé.",
+    }
 
 @app.get("/api/sync/integrity")
 def sync_integrity(store_id: str, identity: dict = Depends(current_crypt_identity), db: Session = Depends(get_db)):

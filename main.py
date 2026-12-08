@@ -428,6 +428,10 @@ class StoreInvite(BaseModel):
 class StoreMemberRoleUpdate(BaseModel):
     role: str
 
+
+class StoreMemberStatusUpdate(BaseModel):
+    status: str
+
 class StoreMessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     recipient_crypt_id: Optional[str] = Field(default=None, max_length=68)
@@ -712,12 +716,18 @@ def crypt_login(data: CryptLogin, response: Response, request: Request):
     if not morsel:
         raise HTTPException(status_code=502, detail="CRYPT n'a pas fourni de session.")
     csrf_token = secrets.token_urlsafe(32)
+    # The ManageInk cookie must never outlive the CRYPT JWT it contains.
+    try:
+        upstream_max_age = int(morsel["max-age"] or 0)
+    except (TypeError, ValueError):
+        upstream_max_age = 0
+    session_max_age = min(upstream_max_age, MANAGEINK_SESSION_MAX_AGE) if upstream_max_age > 0 else 0
     response.set_cookie(
-        MANAGEINK_COOKIE_NAME, morsel.value, max_age=MANAGEINK_SESSION_MAX_AGE,
+        MANAGEINK_COOKIE_NAME, morsel.value, max_age=session_max_age,
         httponly=True, secure=True, samesite="lax", path="/"
     )
     response.set_cookie(
-        MANAGEINK_CSRF_COOKIE, csrf_token, max_age=MANAGEINK_SESSION_MAX_AGE,
+        MANAGEINK_CSRF_COOKIE, csrf_token, max_age=session_max_age,
         httponly=False, secure=True, samesite="lax", path="/"
     )
     return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
@@ -1013,17 +1023,71 @@ def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_id
         raise HTTPException(status_code=410, detail="Invitation expirée.")
     if invitation.email != identity.get("email", "").lower():
         raise HTTPException(status_code=403, detail="Connectez-vous avec l'adresse invitée.")
-    db.add(ManageInkStoreMember(
-        store_id=invitation.store_id, crypt_id=identity["crypt_id"],
-        email=identity["email"], full_name=identity["full_name"], role=invitation.role
-    ))
+    existing = db.query(ManageInkStoreMember).filter_by(
+        store_id=invitation.store_id, crypt_id=identity["crypt_id"]
+    ).first()
+    if existing:
+        if existing.role == "owner" and invitation.role != "admin":
+            raise HTTPException(status_code=409, detail="Le rôle propriétaire ne peut pas être remplacé par une invitation.")
+        if existing.status != "active":
+            existing.status = "active"
+            existing.role = invitation.role
+    else:
+        db.add(ManageInkStoreMember(
+            store_id=invitation.store_id, crypt_id=identity["crypt_id"],
+            email=identity["email"], full_name=identity["full_name"], role=invitation.role
+        ))
     invitation.accepted_at = datetime.utcnow()
     db.commit()
-    return {"message": "Invitation acceptée."}
+    return {"message": "Invitation acceptée.", "role": existing.role if existing else invitation.role}
 
 
 # Synchronisation hors ligne et contrôles des quotas multi-appareils.
 import sync_api  # noqa: F401 (enregistre les routes et modèles avant create_all)
+
+
+@app.put("/api/stores/{store_id}/members/{crypt_id}/status")
+def update_manageink_member_status(
+    store_id: str,
+    crypt_id: str,
+    data: StoreMemberStatusUpdate,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    actor = db.query(ManageInkStoreMember).filter_by(
+        store_id=store_id, crypt_id=identity["crypt_id"], status="active"
+    ).first()
+    if not actor or actor.role not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Seul un administrateur peut modifier l'accès du personnel.")
+    if data.status not in ("active", "inactive"):
+        raise HTTPException(status_code=422, detail="Statut invalide.")
+    if crypt_id == identity["crypt_id"] and data.status != "active":
+        raise HTTPException(status_code=409, detail="Tu ne peux pas désactiver ta propre session.")
+    target = db.query(ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=crypt_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Membre introuvable.")
+    if target.role == "owner" and data.status != "active":
+        raise HTTPException(status_code=409, detail="Le propriétaire ne peut pas être désactivé ici.")
+    if target.status == "active" and data.status == "inactive" and target.role in ("owner", "admin"):
+        remaining_admins = db.query(ManageInkStoreMember).filter(
+            ManageInkStoreMember.store_id == store_id,
+            ManageInkStoreMember.status == "active",
+            ManageInkStoreMember.role.in_(("owner", "admin")),
+            ManageInkStoreMember.crypt_id != crypt_id,
+        ).count()
+        if remaining_admins == 0:
+            raise HTTPException(status_code=409, detail="La boutique doit conserver au moins un administrateur actif.")
+    target.status = data.status
+    if data.status == "inactive":
+        devices = db.query(sync_api.ManageInkSyncDevice).filter_by(
+            store_id=store_id, crypt_id=crypt_id, revoked_at=None
+        ).all()
+        for device in devices:
+            device.revoked_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "crypt_id": target.crypt_id, "status": target.status}
+
+
 
 # --- GESTION DU STOCK ---
 
@@ -1187,13 +1251,11 @@ def health():
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        database_status = "online"
     except Exception:
-        database_status = "unavailable"
-
+        raise HTTPException(status_code=503, detail="Base de données indisponible.") from None
     return {
-        "status": "online",
+        "status": "ok",
         "application": "ManageInk",
-        "database": database_status,
+        "database": "connected",
         "entreprise": "CRYPT Enterprise"
     }
