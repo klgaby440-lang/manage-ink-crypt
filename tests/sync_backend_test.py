@@ -672,6 +672,12 @@ wake_response = main.wake()
 assert wake_response.status_code == 204
 
 
+# Restore the shop owner to administrator so the test does not strand
+# the shop when the non-owner administrator leaves.
+main.update_manageink_member_role(
+    store_id, admin_id, main.StoreMemberRoleUpdate(role="admin"), cashier_identity, db
+)
+
 # Voluntary shop leave revokes only the departing member and their devices,
 # removes their workspace shortcut, and permits a voluntary rejoin as cashier.
 cashier_workspace = main.ManageInkWorkspace(owner_crypt_id=cashier_id, name="Espace du caissier")
