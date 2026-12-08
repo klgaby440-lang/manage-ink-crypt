@@ -119,6 +119,38 @@ function miEnterStore(workspace,store){
   document.getElementById("app").style.display="";
   home=1;sec="inv";tab=0;sel=null;draw();
 }
+
+window.miLeaveStore = async function() {
+  const store = miActiveStore || window.MANAGEINK_ACTIVE_STORE;
+  if (!store || !store.id) return toast("Aucune boutique active.");
+  if (!navigator.onLine) return toast("Une connexion Internet est nécessaire pour quitter la boutique. Les données locales restent conservées.");
+  const confirmed = await window.miConfirm(
+    "Votre accès à cette boutique sera révoqué sur vos appareils. Les données de la boutique ne seront pas supprimées. Les données et opérations non synchronisées resteront sur cet appareil et ne seront envoyées qu'après une nouvelle adhésion.",
+    "Quitter cette boutique", "Quitter la boutique", true
+  );
+  if (!confirmed) return;
+  try {
+    if (typeof save === "function") save();
+    if (typeof window.miOfflinePersistNow === "function") await window.miOfflinePersistNow();
+    await miCall("/api/stores/" + encodeURIComponent(store.id) + "/leave", {}, "POST");
+    // Clear only the last-opened-shop pointers; preserve local data, backups and outbox.
+    if (typeof window.miOfflineMetaPut === "function") await window.miOfflineMetaPut("last_context", null);
+    try { localStorage.removeItem("mi_last_context"); } catch (_) {}
+    await miRefreshSession();
+    miActiveWorkspace = null;
+    miActiveStore = null;
+    window.MANAGEINK_ACTIVE_WORKSPACE = null;
+    window.MANAGEINK_ACTIVE_STORE = null;
+    window.MANAGEINK_WORKSPACES = miSession?.workspaces || [];
+    document.getElementById("app").style.display = "none";
+    document.body.classList.remove("home", "stk", "solo");
+    miWorkspaceListView();
+    toast("Vous avez quitté la boutique. Vos données locales sont conservées.");
+  } catch (error) {
+    toast(error.message || "Impossible de quitter cette boutique.");
+  }
+};
+
 function miBackToWorkspace(){if(typeof save==="function")save();document.getElementById("app").style.display="none";miWorkspaceView(miActiveWorkspace?.id)}
 async function miLogout(){await miCall("/api/identity/logout",{});miIdentity=null;miSession=null;miActiveWorkspace=null;miActiveStore=null;miLoginView()}
 async function miInit(){
@@ -364,9 +396,6 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 #mi-auth.on{display:flex}
 .mi-panel{width:min(460px,100%);background:var(--cd);border:1px solid var(--bd);border-radius:24px;padding:26px;box-shadow:0 20px 70px #0002}
 .mi-panel h2{margin:12px 0 5px}.mi-panel p{color:var(--mu);margin-bottom:14px}.mi-panel button{margin-top:14px}.mi-error{color:var(--bad);font-size:13px;min-height:20px;margin-top:8px}
-#mi-network-status{position:fixed;z-index:9998;right:16px;bottom:16px;padding:9px 13px;border-radius:12px;background:#8f2e17;color:#fff;font-size:12px;font-weight:700;box-shadow:0 6px 24px #0003}
-#mi-network-status[hidden]{display:none}
-#mi-network-status[data-state=local]{background:#805b0e}
 #mi-install{position:fixed;z-index:9997;right:16px;bottom:66px;border:0;border-radius:12px;background:var(--iv);color:var(--it);padding:11px 15px;font:700 13px Figtree,system-ui;box-shadow:0 6px 24px #0003;cursor:pointer}
 #mi-install[hidden]{display:none}
 #lk{z-index:10001}
@@ -385,6 +414,10 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 .mi-form-card input,.mi-form-card select,.mi-inline-form input{width:100%;min-width:0;padding:11px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--cd);color:var(--fg);font:inherit}
 .mi-form-card .w{margin-top:10px}.mi-hint{color:var(--mu);font-size:12px}
 .mi-change-context{margin-top:10px;border:1px solid #ffffff44;border-radius:9px;background:transparent;color:#c7ead2;padding:7px 9px;font:inherit;font-size:11px;cursor:pointer}
+.mi-leave-store{margin-top:7px;border:1px solid #fca5a566;border-radius:9px;background:#7f1d1d22;color:#fecaca;padding:7px 9px;font:inherit;font-size:11px;cursor:pointer}
+.mi-leave-store:hover{background:#7f1d1d55}
+#mi-settings-network-state[data-state=online]{color:var(--ok)}
+#mi-settings-network-state[data-state=offline]{color:var(--bad)}
 .mi-team-wrap{display:grid;grid-template-rows:auto minmax(240px,1fr) auto;gap:12px;min-height:calc(100dvh - 190px);max-width:900px;margin:0 auto}
 .mi-team-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .mi-team-list{display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:220px;max-height:calc(100dvh - 330px);padding:14px;border:1px solid var(--bd);border-radius:16px;background:var(--cd)}
@@ -403,7 +436,7 @@ body.solo aside,body.solo #tb{display:none!important}body.solo #app{grid-templat
 </style>
 </head>
 <body>
-<div id="mi-auth"></div><div id="mi-network-status" role="status" aria-live="polite" hidden></div><button id="mi-install" type="button" hidden>Installer ManageInk</button><div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
+<div id="mi-auth"></div><button id="mi-install" type="button" hidden>Installer ManageInk</button><div id="app"><aside><div class="lg"><i><svg viewBox="190 810 700 600" fill="none" stroke="#2bde73" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"><path d="M405 868H680L830 1110L680 1350H405"/><path class="sb" d="M330 990H565"/><path class="sb" d="M250 1110H490"/><path class="sb" d="M330 1228H565"/></svg></i><div><b>ManageInk</b><small>CRYPT Enterprise</small></div></div><nav id="nv"></nav><div class="sf" id="sf"></div></aside><main><header id="hd"></header><div id="tb"></div><div id="m"></div></main></div>
 <dialog id="dg"></dialog><div id="lk"></div><pre id="pv"></pre><div id="ts"></div><div id="sc" onclick="document.body.classList.remove('nav')"></div>
 <script>
 const $=s=>document.querySelector(s),LS=(()=>{try{return localStorage}catch(e){return{}}})(),V={};
@@ -459,7 +492,7 @@ window.miCopyDialogValue=async function(){
 };
 const st=p=>p.q<=0?['Épuisé','bad']:p.q<=p.t?['Critique','warn']:['Normal','ok'];
 function draw(){document.body.classList.toggle('home',!!home);document.body.classList.toggle('stk',!home&&sec=='inv'&&tab==0);document.body.classList.toggle('solo',!home&&!(sec=='inv'&&tab==2));draw0();if(home)homeUI()}
-function draw0(){document.body.classList.toggle('receipt-mode',!home&&sec=='inv'&&tab==2);$('#nv').innerHTML=Object.entries(SEC).filter(e=>e[0]!='hi').map(([k,v])=>`<button class="${k==sec?'on':''}" onclick="go('${k}')">${ic(v[1])}<span>${v[0]}</span></button>`).join('');const T=SEC[sec][2];$('#tb').innerHTML=T.map((t,i)=>`<button class="${i==tab?'on':''}" onclick="tab=${i};sel=null;draw()">${t}</button>`).join('');$('#tb').style.display=T.length?'':'none';{const th=document.documentElement.dataset.theme,dk=th=='dark';$('#hd').innerHTML=`<div class="hl"><button class="hb" aria-label="Retour" onclick="home=2;fo=0;draw()">${ic('back')}<span>Retour</span></button><div><h1>${SEC[sec][0]}</h1><small>${new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}</small></div></div><button class="b" onclick="thm(document.documentElement.dataset.theme=='dark'?'light':'dark');draw()">${ic(dk?'sun':'moon')}<span>${dk?'Mode clair':'Mode sombre'}</span></button>`}$('#sf').innerHTML=`<b>${esc(D.s.shop)}</b>${esc(D.s.adr)}<button class="mi-change-context" onclick="miBackToWorkspace()">Changer d’espace / boutique</button>`;$('#m').innerHTML=V[sec+tab]();$('#m').scrollTop=0;if(sec+tab=='inv2')rtot();if(sec+tab=='tools0'){const m=$('#ms');m.scrollTop=m.scrollHeight}if(sec+tab==='msg0')miMessengerStart();else miMessengerStop()}
+function draw0(){document.body.classList.toggle('receipt-mode',!home&&sec=='inv'&&tab==2);$('#nv').innerHTML=Object.entries(SEC).filter(e=>e[0]!='hi').map(([k,v])=>`<button class="${k==sec?'on':''}" onclick="go('${k}')">${ic(v[1])}<span>${v[0]}</span></button>`).join('');const T=SEC[sec][2];$('#tb').innerHTML=T.map((t,i)=>`<button class="${i==tab?'on':''}" onclick="tab=${i};sel=null;draw()">${t}</button>`).join('');$('#tb').style.display=T.length?'':'none';{const th=document.documentElement.dataset.theme,dk=th=='dark';$('#hd').innerHTML=`<div class="hl"><button class="hb" aria-label="Retour" onclick="home=2;fo=0;draw()">${ic('back')}<span>Retour</span></button><div><h1>${SEC[sec][0]}</h1><small>${new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'})}</small></div></div><button class="b" onclick="thm(document.documentElement.dataset.theme=='dark'?'light':'dark');draw()">${ic(dk?'sun':'moon')}<span>${dk?'Mode clair':'Mode sombre'}</span></button>`}$('#sf').innerHTML=`<b>${esc(D.s.shop)}</b>${esc(D.s.adr)}<button class="mi-change-context" onclick="miBackToWorkspace()">Changer d’espace / boutique</button><button class="mi-leave-store" type="button" onclick="miLeaveStore()">Quitter cette boutique</button>`;$('#m').innerHTML=V[sec+tab]();$('#m').scrollTop=0;if(sec+tab=='inv2')rtot();if(sec+tab=='tools0'){const m=$('#ms');m.scrollTop=m.scrollHeight}if(sec+tab==='msg0')miMessengerStart();else miMessengerStop()}
 function go(k){sec=k;tab=0;sel=null;home=0;document.body.classList.remove('nav');draw()}
 function jump(k,t){fo=0;rot=0;sq='';sf='all';document.body.classList.remove('nav');sec=k;tab=t;sel=null;home=0;draw()}
 const HM=[['inv',0,'Stock','box'],['inv',1,'Nouveau','plus'],['inv',2,'Reçu','receipt'],['tools',0,'Llink IA','chat'],['msg',0,'Messagerie','chat'],['tools',1,'Calcul','calc'],['tools',2,'Dettes','debt'],['stats',0,'Stats','chart'],['set',0,'Réglages','gear'],['hi',0,'Historiques','clock']];

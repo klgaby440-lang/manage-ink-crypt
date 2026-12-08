@@ -39,6 +39,7 @@ for expected_route in (
     ("POST", "/api/stores/{store_id}/messages"),
     ("PUT", "/api/stores/{store_id}/members/{crypt_id}"),
     ("PUT", "/api/stores/{store_id}/members/{crypt_id}/status"),
+    ("POST", "/api/stores/{store_id}/leave"),
     ("GET", "/api/platform/console/overview"),
 ):
     assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
@@ -669,3 +670,61 @@ finally:
 
 wake_response = main.wake()
 assert wake_response.status_code == 204
+
+
+# Restore the shop owner to administrator so the test does not strand
+# the shop when the non-owner administrator leaves.
+main.update_manageink_member_role(
+    store_id, admin_id, main.StoreMemberRoleUpdate(role="admin"), cashier_identity, db
+)
+
+# Voluntary shop leave revokes only the departing member and their devices,
+# removes their workspace shortcut, and permits a voluntary rejoin as cashier.
+cashier_workspace = main.ManageInkWorkspace(owner_crypt_id=cashier_id, name="Espace du caissier")
+db.add(cashier_workspace)
+db.flush()
+db.add(main.ManageInkWorkspaceStore(
+    workspace_id=cashier_workspace.id, store_id=store_id, added_by_crypt_id=cashier_id
+))
+cashier_rejoin_device_id = str(uuid.uuid4())
+cashier_sync_device = sync_api.ManageInkSyncDevice(
+    store_id=store_id, device_id=cashier_rejoin_device_id, crypt_id=cashier_id,
+    device_name="Téléphone du caissier", approved_at=datetime.utcnow()
+)
+db.add(cashier_sync_device)
+db.commit()
+left = main.leave_manageink_store(store_id, cashier_identity, db)
+left_member = db.query(main.ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=cashier_id).one()
+assert left["status"] == "left"
+assert left_member.status == "left"
+assert cashier_sync_device.revoked_at is None
+try:
+    sync_api._member(db, store_id, cashier_identity)
+    raise AssertionError("A former member retained sync access after leaving.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
+assert db.query(main.ManageInkWorkspaceStore).filter_by(
+    workspace_id=cashier_workspace.id, store_id=store_id
+).count() == 0
+rejoined = main.join_manageink_store(
+    cashier_workspace.id, main.WorkspaceStoreJoin(store_id=store_id), cashier_identity, db
+)
+assert rejoined["store"]["role"] == "cashier"
+assert left_member.status == "active"
+assert db.query(main.ManageInkWorkspaceStore).filter_by(
+    workspace_id=cashier_workspace.id, store_id=store_id
+).count() == 1
+resumed_device = sync_api.sync_device(
+    sync_api.SyncDeviceRegister(store_id=store_id, device_id=cashier_rejoin_device_id, device_name="Téléphone du caissier"),
+    cashier_identity, db
+)
+assert resumed_device["ok"] is True
+
+# The store owner cannot leave and strand the shop.
+try:
+    main.leave_manageink_store(store_id, admin_identity, db)
+    raise AssertionError("The store owner was allowed to leave.")
+except HTTPException as exc:
+    assert exc.status_code == 409
+    db.rollback()

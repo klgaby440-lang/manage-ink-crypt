@@ -602,7 +602,7 @@ V.set0 = function() {
       <div class="rw"><span class="mut">Stockage principal</span><b>Base locale IndexedDB</b></div>
       <div class="rw"><span class="mut">Conservation locale</span><b>Sans expiration automatique</b></div>
       <div class="rw"><span class="mut">Protection contre l’effacement automatique</span><b>${miOfflinePersistenceGranted ? "Accordée par le navigateur" : "Non confirmée"}</b></div>
-      <div class="rw"><span class="mut">Connexion</span><b>${network}</b></div>
+      <div class="rw"><span class="mut">Connexion réseau</span><b id="mi-settings-network-state" data-state="${navigator.onLine ? "online" : "offline"}">${network === "Connecté" ? "Online" : "Offline"}</b></div>
       <div class="rw"><span class="mut">Synchronisation serveur</span><b>Optionnelle pour travailler hors ligne</b></div>
       <div class="rw"><span class="mut">Sauvegarde automatique</span><b>Une fois par jour · 14 derniers points de restauration</b></div>
       <p class="mut" style="font-size:12px">La base locale reste sur cet appareil même si vous ne vous connectez pas pendant deux mois. Elle n'est pas effacée à l'expiration du cookie CRYPT.</p>
@@ -827,14 +827,11 @@ window.impf = window.miSettingsImport;
 window.rst = window.miSettingsClearCurrentStore;
 
 function miUpdateNetworkStatus() {
-  const host = document.getElementById("mi-network-status");
+  const host = document.getElementById("mi-settings-network-state");
   if (!host) return;
-  const offline = !navigator.onLine;
-  host.textContent = offline
-    ? "Hors ligne · données conservées ici et synchronisées au retour du réseau"
-    : "";
-  host.dataset.state = offline ? "offline" : "online";
-  host.hidden = !offline;
+  const online = navigator.onLine;
+  host.textContent = online ? "Online" : "Offline";
+  host.dataset.state = online ? "online" : "offline";
 }
 window.addEventListener("online", miUpdateNetworkStatus);
 window.addEventListener("offline", miUpdateNetworkStatus);
