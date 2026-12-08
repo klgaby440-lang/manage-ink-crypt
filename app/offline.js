@@ -625,6 +625,12 @@ V.set0 = function() {
       <div class="rw"><span class="mut">Version</span><b>1.9.2</b></div>
     </div>
 
+    <div class="sn">Publicité et visibilité</div>
+    <div class="cd" style="display:grid;gap:10px">
+      <p class="mut" style="font-size:13px">Cette option utilise le service <b>CRYPT Design and Vision</b>. Nous créons des vidéos et des sites web sur mesure, adaptés aux besoins de votre boutique.</p>
+      <div><a class="b pr" href="https://crypt-dv.vercel.app/" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Faire de la publicité ↗</a></div>
+    </div>
+
     <div class="sn">Enregistrer</div>
     <div class="cd" style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="b pr" type="button" onclick="miSettingsSave()">Enregistrer les paramètres</button>

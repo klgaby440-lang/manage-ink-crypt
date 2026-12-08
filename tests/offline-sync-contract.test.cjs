@@ -78,10 +78,17 @@ assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|p
 assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|prompt)\s*\(/.test(sync), false);
 assert.match(sync, /Copie locale avant résolution du conflit/);
 assert.match(sync, /await miOfflinePut\("backups"/);
-assert.match(sw, /manageink-shell-v14/);
+assert.match(sw, /manageink-shell-v15/);
 assert.ok(sw.includes("llink-bridge.js"));
 assert.match(sw, /stock-navigation\.js/);
 assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
 assert.doesNotMatch(sw, /indexedDB\.deleteDatabase|localStorage\.clear\(/);
+
+
+assert.match(offline, /Publicité et visibilité/);
+assert.match(offline, /href="https:\/\/crypt-dv\.vercel\.app\/" target="_blank" rel="noopener noreferrer"/);
+assert.match(offline, /CRYPT Design and Vision/);
+assert.match(offline, /vidéos et des sites web sur mesure/);
+assert.match(offline, /Faire de la publicité/);
 
 console.log("ManageInk offline/PWA/navigation contracts: OK");
