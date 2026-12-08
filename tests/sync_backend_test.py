@@ -642,13 +642,13 @@ except HTTPException as exc:
 
 main.update_manageink_member_status(
     store_id, manager_id, main.StoreMemberStatusUpdate(status="inactive"),
-    admin_identity, db
+    cashier_identity, db
 )
 inactive = db.query(main.ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=manager_id).one()
 assert inactive.status == "inactive"
 main.update_manageink_member_status(
     store_id, manager_id, main.StoreMemberStatusUpdate(status="active"),
-    admin_identity, db
+    cashier_identity, db
 )
 assert inactive.status == "active"
 
