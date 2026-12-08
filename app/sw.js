@@ -1,4 +1,4 @@
-const CACHE_NAME = "manageink-shell-v13";
+const CACHE_NAME = "manageink-shell-v14";
 const APP_SHELL = [
   "/",
   "/app-static/manifest.webmanifest",
