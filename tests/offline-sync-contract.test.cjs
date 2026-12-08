@@ -78,7 +78,7 @@ assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|p
 assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|prompt)\s*\(/.test(sync), false);
 assert.match(sync, /Copie locale avant résolution du conflit/);
 assert.match(sync, /await miOfflinePut\("backups"/);
-assert.match(sw, /manageink-shell-v15/);
+assert.match(sw, /manageink-shell-v16/);
 assert.ok(sw.includes("llink-bridge.js"));
 assert.match(sw, /stock-navigation\.js/);
 assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
@@ -90,5 +90,16 @@ assert.match(offline, /href="https:\/\/crypt-dv\.vercel\.app\/" target="_blank" 
 assert.match(offline, /CRYPT Design and Vision/);
 assert.match(offline, /vidéos et des sites web sur mesure/);
 assert.match(offline, /Faire de la publicité/);
+
+
+assert.match(index, /MI_PRODUCT_DRAFT_PREFIX/);
+assert.match(index, /function miProductDraftValues\(\)/);
+assert.match(index, /function miProductDraftUpdate\(\)/);
+assert.match(index, /function miProductDraftClear\(\)/);
+assert.match(index, /oninput="mgc\(\);miProductDraftUpdate\(\)"/);
+assert.match(index, /onchange="miProductDraftUpdate\(\)"/);
+assert.match(index, /onblur="miProductDraftUpdate\(\)"/);
+assert.match(index, /value="\\$\\{miEscape\(draft\[i\]\\?\\?''\)\\}"/);
+assert.match(index, /save\(\);miProductDraftClear\(\);tab=0;draw\(\);toast\('Produit ajouté'\)/);
 
 console.log("ManageInk offline/PWA/navigation contracts: OK");
