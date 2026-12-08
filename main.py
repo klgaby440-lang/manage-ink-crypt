@@ -1027,9 +1027,10 @@ def accept_manageink_invite(code: str, identity: dict = Depends(current_crypt_id
         store_id=invitation.store_id, crypt_id=identity["crypt_id"]
     ).first()
     if existing:
-        if existing.role == "owner" and invitation.role != "admin":
-            raise HTTPException(status_code=409, detail="Le rôle propriétaire ne peut pas être remplacé par une invitation.")
-        if existing.status != "active":
+        if existing.role == "owner":
+            if invitation.role != "admin":
+                raise HTTPException(status_code=409, detail="Le rôle propriétaire ne peut pas être remplacé par une invitation.")
+        else:
             existing.status = "active"
             existing.role = invitation.role
     else:
