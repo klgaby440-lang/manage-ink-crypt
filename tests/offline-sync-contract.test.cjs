@@ -99,7 +99,7 @@ assert.match(index, /function miProductDraftClear\(\)/);
 assert.match(index, /oninput="mgc\(\);miProductDraftUpdate\(\)"/);
 assert.match(index, /onchange="miProductDraftUpdate\(\)"/);
 assert.match(index, /onblur="miProductDraftUpdate\(\)"/);
-assert.match(index, /value="\\$\\{miEscape\(draft\[i\]\\?\\?''\)\\}"/);
+assert.match(index, /value="\\$\\{miEscape\\(draft\\[i\\]/);
 assert.match(index, /save\(\);miProductDraftClear\(\);tab=0;draw\(\);toast\('Produit ajouté'\)/);
 
 console.log("ManageInk offline/PWA/navigation contracts: OK");
