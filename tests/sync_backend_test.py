@@ -511,6 +511,13 @@ assert converted >= 1
 assert encrypted_state.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 assert json.loads(sync_api._decrypt_text(encrypted_state.payload_json)) == base_snapshot
 
+# Restore the latest commercial snapshot after the plaintext-migration test.
+# The aggregate endpoint must be tested against current synchronized data.
+latest_raw = sync_api._json(new_product_snapshot)
+encrypted_state.payload_json = sync_api._encrypt_text(latest_raw)
+encrypted_state.checksum = sync_api._checksum(latest_raw)
+db.commit()
+
 # Administrators can list all staff and promote another active member directly.
 staff = main.manageink_members(store_id, admin_identity, db)
 assert {m["crypt_id"] for m in staff["members"]} == {admin_id, manager_id, cashier_id}
@@ -631,6 +638,12 @@ assert platform_report["stores_active"] == 1
 assert platform_report["unique_active_users"] == 3
 assert platform_report["unique_products"] >= 1
 assert any(row["name"] == "Peinture" and row["currency"] == "CDF" for row in platform_report["products"])
+assert platform_report["sales_count_total"] == 2, platform_report
+assert platform_report["purchase_count_total"] == 1
+assert platform_report["commercial_by_currency"]["CDF"]["sales_amount"] == 43
+assert platform_report["commercial_by_currency"]["CDF"]["purchase_amount"] == 24
+assert platform_report["commercial_by_currency"]["CDF"]["inventory_purchase_value"] > 0
+assert platform_report["commercial_by_currency"]["CDF"]["inventory_sale_value"] > 0
 assert "store_id" not in platform_report
 assert "owner_crypt_id" not in json.dumps(platform_report)
 assert '"crypt_id"' not in json.dumps(platform_report)
