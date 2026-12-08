@@ -11,6 +11,7 @@
   var registeredDevices = [];
   var devicesRefreshedAt = 0;
   var personnelCache = null;
+  var authBlocked = false;
 
   function storeId() { return window.MANAGEINK_ACTIVE_STORE && window.MANAGEINK_ACTIVE_STORE.id || ""; }
   function ctxKey() { return typeof miStorageKey === "string" ? miStorageKey : ""; }
@@ -124,7 +125,11 @@
     var result;
     try { result = await response.json(); }
     catch (_) { throw new Error("Réponse illisible du serveur de synchronisation."); }
-    if (!response.ok) throw new Error(result.detail || result.message || "Synchronisation refusée.");
+    if (!response.ok) {
+      var error = new Error(result.detail || result.message || "Synchronisation refusée.");
+      error.status = response.status;
+      throw error;
+    }
     return result;
   }
   async function registerDevice(state) {
@@ -422,6 +427,7 @@
   }
 
   async function miSyncPush() {
+    if (authBlocked) return false;
     if (!navigator.onLine) {
       setStatus("Hors ligne · les opérations restent conservées dans l'outbox.");
       return false;
@@ -500,7 +506,12 @@
       setStatus(remaining.length + " opération(s) restent en attente.");
       return false;
     } catch (error) {
-      setStatus("Synchronisation interrompue · reprise possible : " + (error.message || "erreur réseau"));
+      if (error && error.status === 401) {
+        authBlocked = true;
+        setStatus("Session CRYPT expirée · reconnectez-vous. Les opérations restent enregistrées sur cet appareil.");
+      } else {
+        setStatus("Synchronisation interrompue · reprise possible : " + (error.message || "erreur réseau"));
+      }
       return false;
     } finally {
       busy = false;
@@ -518,7 +529,7 @@
   }
 
   async function syncStart() {
-    if (!storeId() || !ctxKey()) return;
+    if (authBlocked || !storeId() || !ctxKey()) return;
     if (activeContext !== ctxKey()) {
       activeContext = ctxKey();
       syncReady = false;
@@ -556,8 +567,14 @@
 
       if (canManageStock()) await refreshRegisteredDevices(true).catch(function () {});
     } catch (error) {
-      syncReady = !!state.initialized || !!storeId();
-      setStatus("Mode local conservé · serveur indisponible : " + (error.message || "erreur réseau"));
+      if (error && error.status === 401) {
+        authBlocked = true;
+        syncReady = false;
+        setStatus("Session CRYPT expirée · reconnectez-vous pour reprendre la synchronisation. Les données locales sont conservées.");
+      } else {
+        syncReady = !!state.initialized || !!storeId();
+        setStatus("Mode local conservé · serveur indisponible : " + (error.message || "erreur réseau"));
+      }
     }
     renderStatus();
   }
@@ -625,7 +642,16 @@
     return toast("Mode de résolution inconnu.");
   };
 
+  window.miSyncReauthenticate = function () {
+    if (typeof window.miRequireReauth === "function") {
+      window.miRequireReauth("Reconnectez-vous avec votre compte CRYPT. Les ventes, articles et opérations non synchronisés sont conservés localement.");
+    } else {
+      toast("Reconnectez-vous à votre compte CRYPT pour reprendre la synchronisation.");
+    }
+  };
+
   window.miSyncNow = async function () {
+    if (authBlocked) return window.miSyncReauthenticate();
     if (!navigator.onLine) return toast("Aucune connexion. Les données restent enregistrées sur cet appareil.");
     await syncStart();
     var state = await readState();
@@ -660,22 +686,70 @@
       var options = ["admin","manager_stock","cashier"].map(function (role) {
         return '<option value="' + role + '"' + (member.role === role ? " selected" : "") + '>' + roleName(role) + '</option>';
       }).join("");
+      var controls = isSelf || member.role === "owner"
+        ? '<span class="mut">Accès protégé</span>'
+        : '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<select data-mi-personnel-role="' + escapeHtml(member.crypt_id) + '" style="flex:1;min-width:160px">' + options + '</select>' +
+          '<button class="b" type="button" data-mi-personnel-save="' + escapeHtml(member.crypt_id) + '" ' + (member.status !== "active" ? "disabled" : "") + '>Enregistrer le rôle</button>' +
+          '<button class="b ' + (member.status === "active" ? "bad" : "pr") + '" type="button" data-mi-personnel-status="' + escapeHtml(member.crypt_id) + '" data-next-status="' + (member.status === "active" ? "inactive" : "active") + '">' +
+          (member.status === "active" ? "Désactiver" : "Réactiver") + '</button></div>';
       return '<div class="cd" style="display:grid;gap:8px;padding:12px">' +
         '<div><b>' + escapeHtml(label) + '</b><small class="mut" style="display:block">' +
-        escapeHtml(status + " · " + roleName(member.role)) + (isSelf ? " · Vous" : "") + '</small></div>' +
-        (isSelf || member.status !== "active" || member.role === "owner"
-          ? '<span class="mut">Rôle non modifiable depuis cette session</span>'
-          : '<div style="display:flex;gap:8px;flex-wrap:wrap"><select data-mi-personnel-role="' + escapeHtml(member.crypt_id) + '" style="flex:1;min-width:180px">' + options + '</select>' +
-            '<button class="b" type="button" data-mi-personnel-save="' + escapeHtml(member.crypt_id) + '">Enregistrer le rôle</button></div>') +
-        '</div>';
+        escapeHtml(status + " · " + roleName(member.role)) + (isSelf ? " · Vous" : "") + '</small></div>' + controls + '</div>';
     }).join("");
     var pending = invites.map(function (invite) {
       return '<div class="rw"><span>' + escapeHtml(invite.email) + '<small class="mut" style="display:block">Invitation en attente · expire ' +
         escapeHtml(invite.expires_at || "") + '</small></span><b>' + escapeHtml(roleName(invite.role)) + '</b></div>';
     }).join("");
-    host.innerHTML = '<p class="mut">' + members.length + ' membre(s) · ' + invites.length + ' invitation(s) en attente</p>' +
+    host.innerHTML =
+      '<form id="mi-personnel-invite" class="cd" style="display:grid;gap:8px;padding:12px">' +
+      '<b>Inviter un employé</b><label>E-mail du compte CRYPT</label>' +
+      '<input name="email" type="email" required maxlength="320" placeholder="employe@exemple.com">' +
+      '<label>Rôle à attribuer</label><select name="role"><option value="cashier">Caissier</option><option value="manager_stock">Gestionnaire de stock</option><option value="admin">Administrateur</option></select>' +
+      '<button class="b pr" type="submit">Créer une invitation (7 jours)</button>' +
+      '<div id="mi-personnel-invite-result" class="mut" role="status" aria-live="polite"></div></form>' +
+      '<p class="mut">' + members.length + ' membre(s) · ' + invites.length + ' invitation(s) en attente</p>' +
       (rows || '<p class="em">Aucun membre pour le moment.</p>') +
       (invites.length ? '<div class="sn">Invitations en attente</div><div class="cd">' + pending + '</div>' : "");
+    var inviteForm = host.querySelector("#mi-personnel-invite");
+    if (inviteForm) inviteForm.addEventListener("submit", async function(event) {
+      event.preventDefault();
+      var button = inviteForm.querySelector("button[type=submit]");
+      var resultHost = inviteForm.querySelector("#mi-personnel-invite-result");
+      button.disabled = true;
+      if (resultHost) resultHost.textContent = "Création de l'invitation…";
+      try {
+        var form = new FormData(inviteForm);
+        var created = await request("/api/stores/" + encodeURIComponent(storeId()) + "/invites", "POST", {
+          email: String(form.get("email") || "").trim(),
+          role: String(form.get("role") || "cashier")
+        });
+        if (resultHost) {
+          resultHost.textContent = "Code à transmettre à l'employé : " + created.code +
+            " · valable jusqu'au " + new Date(created.expires_at).toLocaleString("fr-FR");
+        }
+        inviteForm.reset();
+      } catch (error) {
+        if (resultHost) resultHost.textContent = error.message || "Impossible de créer l'invitation.";
+      } finally { button.disabled = false; }
+    });
+
+    host.querySelectorAll("[data-mi-personnel-status]").forEach(function(button) {
+      button.addEventListener("click", async function() {
+        var id = button.getAttribute("data-mi-personnel-status");
+        var nextStatus = button.getAttribute("data-next-status");
+        button.disabled = true;
+        try {
+          await request("/api/stores/" + encodeURIComponent(storeId()) + "/members/" +
+            encodeURIComponent(id) + "/status", "PUT", {status:nextStatus});
+          toast(nextStatus === "active" ? "Accès de l'employé réactivé." : "Accès de l'employé désactivé.");
+          await window.miPersonnelLoad(true);
+        } catch(error) {
+          toast(error.message || "Impossible de modifier l'accès.");
+        } finally { button.disabled = false; }
+      });
+    });
+
     host.querySelectorAll("[data-mi-personnel-save]").forEach(function (button) {
       button.addEventListener("click", async function () {
         var id = button.getAttribute("data-mi-personnel-save");
@@ -792,7 +866,9 @@
     try {
       var state = await readState();
       var pending = await listOutbox();
-      if (state.conflict) {
+      if (authBlocked) {
+        el.textContent = "Session CRYPT expirée · " + pending.length + " opération(s) conservées localement. Reconnectez-vous.";
+      } else if (state.conflict) {
         el.textContent = "Conflit en cours de fusion · " + pending.length + " opération(s) conservées localement.";
       } else if (!navigator.onLine) {
         el.textContent = "Hors ligne · " + pending.length + " opération(s) en attente sur cet appareil.";
@@ -802,6 +878,8 @@
       }
       var actions = document.getElementById("mi-sync-conflict-actions");
       if (actions) actions.style.display = state.conflict && state.conflict.remoteSnapshot ? "flex" : "none";
+      var authActions = document.getElementById("mi-sync-auth-actions");
+      if (authActions) authActions.style.display = authBlocked ? "flex" : "none";
       var deviceList = document.getElementById("mi-sync-device-list");
       if (deviceList && canManageStock()) {
         var rows = registeredDevices.map(function (device) {
@@ -846,6 +924,8 @@
       '<div class="cd" style="display:grid;gap:10px">' +
       '<p class="mut">La base de cette boutique reste enregistrée sur cet appareil. Chaque changement est synchronisé automatiquement dès que la connexion est disponible.</p>' +
       '<p id="mi-sync-status">Vérification de la synchronisation…</p>' +
+      '<div id="mi-sync-auth-actions" style="display:none;gap:8px;flex-wrap:wrap">' +
+      '<button class="b pr" type="button" onclick="miSyncReauthenticate()">Se reconnecter à CRYPT</button></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="b pr" type="button" onclick="miSyncNow()">Synchroniser maintenant</button>' +
       (admin() ? '<button class="b" type="button" onclick="miSyncDownloadBackup()">Télécharger la dernière sauvegarde serveur</button>' : '') +
@@ -871,6 +951,7 @@
 
   var originalEnterStore = window.miEnterStore;
   window.miEnterStore = async function () {
+    authBlocked = false;
     syncReady = false;
     activeContext = "";
     var result = await originalEnterStore.apply(this, arguments);
@@ -879,11 +960,11 @@
   };
 
   window.addEventListener("online", function () {
-    if (storeId()) syncStart().catch(function (error) { setStatus(error.message); });
+    if (!authBlocked && storeId()) syncStart().catch(function (error) { setStatus(error.message); });
   });
   // Les autres appareils reçoivent aussi les changements pendant que l'application reste ouverte.
   window.setInterval(function () {
-    if (navigator.onLine && storeId() && !busy) {
+    if (navigator.onLine && !authBlocked && storeId() && !busy) {
       syncStart().catch(function (error) { setStatus("Mode local conservé · " + (error.message || "serveur indisponible")); });
     }
   }, 15000);

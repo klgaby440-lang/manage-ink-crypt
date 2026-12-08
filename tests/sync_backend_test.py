@@ -38,6 +38,8 @@ for expected_route in (
     ("GET", "/api/stores/{store_id}/messages"),
     ("POST", "/api/stores/{store_id}/messages"),
     ("PUT", "/api/stores/{store_id}/members/{crypt_id}"),
+    ("PUT", "/api/stores/{store_id}/members/{crypt_id}/status"),
+    ("GET", "/api/platform/console/overview"),
 ):
     assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
 from sqlalchemy.orm import sessionmaker
@@ -617,3 +619,53 @@ except HTTPException as exc:
 
 print("ManageInk sync, encryption, personnel, device security and integrity tests: OK")
 db.close()
+
+
+os.environ["MANAGEINK_PLATFORM_SECRET"] = "test-manageink-platform-secret-0123456789abcdef"
+platform_report = sync_api.manageink_platform_console_overview(
+    "test-manageink-platform-secret-0123456789abcdef", db
+)
+assert platform_report["status"] == "ok"
+assert platform_report["stores_active"] == 1
+assert platform_report["unique_active_users"] == 3
+assert platform_report["unique_products"] >= 1
+assert any(row["name"] == "Peinture" and row["currency"] == "CDF" for row in platform_report["products"])
+assert "store_id" not in platform_report
+assert "owner_crypt_id" not in json.dumps(platform_report)
+assert '"crypt_id"' not in json.dumps(platform_report)
+try:
+    sync_api.manageink_platform_console_overview("bad-key", db)
+    raise AssertionError("An invalid platform secret was accepted.")
+except HTTPException as exc:
+    assert exc.status_code == 403
+    db.rollback()
+
+main.update_manageink_member_status(
+    store_id, manager_id, main.StoreMemberStatusUpdate(status="inactive"),
+    cashier_identity, db
+)
+inactive = db.query(main.ManageInkStoreMember).filter_by(store_id=store_id, crypt_id=manager_id).one()
+assert inactive.status == "inactive"
+main.update_manageink_member_status(
+    store_id, manager_id, main.StoreMemberStatusUpdate(status="active"),
+    cashier_identity, db
+)
+assert inactive.status == "active"
+
+
+# /api/health is a readiness check and must return a failure if PostgreSQL is down.
+ready = main.health()
+assert ready["status"] == "ok" and ready["database"] == "connected"
+original_connect = main.engine.connect
+main.engine.connect = lambda: (_ for _ in ()).throw(RuntimeError("database offline"))
+try:
+    try:
+        main.health()
+        raise AssertionError("/api/health reported success while PostgreSQL was unavailable.")
+    except HTTPException as exc:
+        assert exc.status_code == 503
+finally:
+    main.engine.connect = original_connect
+
+wake_response = main.wake()
+assert wake_response.status_code == 204

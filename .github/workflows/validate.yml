@@ -53,13 +53,13 @@ jobs:
       - name: Check Python syntax and sync behavior
         run: |
           pip install -r requirements.txt
-          python -m py_compile main.py sync_api.py tests/sync_backend_test.py
+          python -m py_compile main.py sync_api.py tests/sync_backend_test.py scripts/backup_postgres.py scripts/restore_postgres_backup.py
           python tests/sync_backend_test.py
       - name: Check settings and offline assets are linked
         run: |
           grep -q 'miSettingsSave' app/offline.js
           grep -q 'miSettingsRestore' app/offline.js
-          grep -q 'manageink-shell-v12' app/sw.js
+          grep -q 'manageink-shell-v13' app/sw.js
           grep -q '/app-static/offline.js' app/index.html
           grep -q '/app-static/business.js' app/index.html
           grep -q '/app-static/llink-bridge.js' app/index.html
@@ -91,3 +91,9 @@ jobs:
           grep -q 'X-ManageInk-CSRF' app/index.html
           grep -q 'X-ManageInk-CSRF' app/sync.js
           grep -q 'business_engine' main.py
+          grep -q '/api/platform/console/overview' sync_api.py
+          grep -q '/api/wake' main.py
+          grep -q 'MANAGEINK_PLATFORM_SECRET' sync_api.py
+          grep -q 'MANAGEINK_SESSION_MAX_AGE' main.py
+          grep -q 'BACKUP_FERNET_KEY' scripts/backup_postgres.py
+          grep -q 'RESTORE_TARGET_IS_NON_PRODUCTION' scripts/restore_postgres_backup.py
