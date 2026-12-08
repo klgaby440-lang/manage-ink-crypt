@@ -20,7 +20,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import boto3
 from botocore.config import Config
@@ -60,6 +60,17 @@ def make_s3_client():
 
 def main() -> int:
     database_url = normalize_database_url(required("DATABASE_URL"))
+    parsed = urlsplit(database_url)
+    query = parse_qs(parsed.query)
+    pg_env = os.environ.copy()
+    pg_env.update({
+        "PGHOST": parsed.hostname or "",
+        "PGPORT": str(parsed.port or 5432),
+        "PGUSER": unquote(parsed.username or ""),
+        "PGPASSWORD": unquote(parsed.password or ""),
+        "PGDATABASE": parsed.path.lstrip("/"),
+        "PGSSLMODE": query.get("sslmode", ["require"])[0],
+    })
     bucket = required("BACKUP_S3_BUCKET")
     prefix = os.getenv("BACKUP_S3_PREFIX", "manageink/postgres").strip().strip("/") or "manageink/postgres"
     retention_days = max(7, min(int(os.getenv("BACKUP_RETENTION_DAYS", "30")), 365))
@@ -80,10 +91,14 @@ def main() -> int:
             "--no-owner",
             "--no-acl",
             "--file", str(dump_path),
-            "--dbname", database_url,
+            "--no-password",
+            "--host", pg_env["PGHOST"],
+            "--port", pg_env["PGPORT"],
+            "--username", pg_env["PGUSER"],
+            "--dbname", pg_env["PGDATABASE"],
         ]
         try:
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=7200)
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=7200, env=pg_env)
         except FileNotFoundError as exc:
             raise RuntimeError("pg_dump est absent. Utilisez Dockerfile.backup.") from exc
         except subprocess.TimeoutExpired as exc:

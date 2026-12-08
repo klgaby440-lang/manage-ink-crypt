@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import boto3
 from botocore.config import Config
@@ -34,9 +34,21 @@ def main() -> int:
     if os.getenv("RESTORE_TARGET_IS_NON_PRODUCTION", "").lower() != "true":
         raise RuntimeError("Restauration bloquée: cible non explicitement marquée comme base de test.")
     target = required("RESTORE_DATABASE_URL")
+    if target.startswith("postgres://"):
+        target = "postgresql://" + target[len("postgres://"):]
     parsed = urlsplit(target)
     if parsed.scheme not in ("postgresql", "postgres") or not parsed.hostname or not parsed.path.strip("/"):
         raise RuntimeError("RESTORE_DATABASE_URL est invalide.")
+    pg_env = os.environ.copy()
+    query = parse_qs(parsed.query)
+    pg_env.update({
+        "PGHOST": parsed.hostname or "",
+        "PGPORT": str(parsed.port or 5432),
+        "PGUSER": unquote(parsed.username or ""),
+        "PGPASSWORD": unquote(parsed.password or ""),
+        "PGDATABASE": parsed.path.lstrip("/"),
+        "PGSSLMODE": query.get("sslmode", ["require"])[0],
+    })
     bucket, key = required("BACKUP_S3_BUCKET"), required("BACKUP_OBJECT_KEY")
     s3 = boto3.client(
         "s3",
@@ -58,11 +70,15 @@ def main() -> int:
             "--no-owner",
             "--no-acl",
             "--exit-on-error",
-            "--dbname", target,
+            "--no-password",
+            "--host", pg_env["PGHOST"],
+            "--port", pg_env["PGPORT"],
+            "--username", pg_env["PGUSER"],
+            "--dbname", pg_env["PGDATABASE"],
             str(path),
         ]
         try:
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=7200)
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=7200, env=pg_env)
         except subprocess.CalledProcessError as exc:
             details = (exc.stderr or "").strip().splitlines()
             raise RuntimeError("pg_restore a échoué: " + (details[-1][:240] if details else "erreur PostgreSQL")) from None
