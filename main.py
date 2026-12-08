@@ -286,9 +286,15 @@ def create_access_token(data: dict):
 # ==========================================
 
 MANAGEINK_PUBLIC_URL = os.getenv("MANAGEINK_PUBLIC_URL", "https://manageink.onrender.com").rstrip("/")
-MANAGEINK_ALLOWED_ORIGINS = {
+# Frontend Vercel et URL directe du backend Render. Garder ces origines
+# autorisées même si la variable d'environnement n'est pas renseignée.
+MANAGEINK_PRODUCTION_ORIGINS = {
+    MANAGEINK_PUBLIC_URL,
+    "https://manage-ink-crypt.vercel.app",
+}
+MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | {
     item.strip().rstrip("/")
-    for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", MANAGEINK_PUBLIC_URL).split(",")
+    for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", "").split(",")
     if item.strip()
 }
 LLINK_SERVER_URL = os.getenv("LLINK_SERVER_URL", "https://llink-usz9.onrender.com").strip().rstrip("/")
