@@ -511,6 +511,13 @@ assert converted >= 1
 assert encrypted_state.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 assert json.loads(sync_api._decrypt_text(encrypted_state.payload_json)) == base_snapshot
 
+# Restore the latest commercial snapshot after the plaintext-migration test.
+# The aggregate endpoint must be tested against current synchronized data.
+latest_raw = sync_api._json(new_product_snapshot)
+encrypted_state.payload_json = sync_api._encrypt_text(latest_raw)
+encrypted_state.checksum = sync_api._checksum(latest_raw)
+db.commit()
+
 # Administrators can list all staff and promote another active member directly.
 staff = main.manageink_members(store_id, admin_identity, db)
 assert {m["crypt_id"] for m in staff["members"]} == {admin_id, manager_id, cashier_id}
