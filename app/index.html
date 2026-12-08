@@ -127,8 +127,8 @@ async function miInit(){
 }
 function miWakeServices(){
   const targets=[
-    {url:"/api/health",options:{method:"GET",cache:"no-store",credentials:"omit"}},
-    {url:"https://crypt-entreprise.onrender.com/api/health",options:{method:"GET",mode:"no-cors",cache:"no-store",credentials:"omit"}}
+    {url:"/api/wake",options:{method:"GET",cache:"no-store",credentials:"omit"}},
+    {url:"https://crypt-entreprise.onrender.com/api/wake",options:{method:"GET",mode:"no-cors",cache:"no-store",credentials:"omit"}}
   ];
   targets.forEach(target=>{try{fetch(target.url,target.options).catch(()=>{});}catch(_){}});
 }

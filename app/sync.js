@@ -729,7 +729,6 @@
             " · valable jusqu'au " + new Date(created.expires_at).toLocaleString("fr-FR");
         }
         inviteForm.reset();
-        await window.miPersonnelLoad(true);
       } catch (error) {
         if (resultHost) resultHost.textContent = error.message || "Impossible de créer l'invitation.";
       } finally { button.disabled = false; }

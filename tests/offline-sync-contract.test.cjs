@@ -43,6 +43,8 @@ assert.match(sync, /setInterval/);
 assert.match(sync, /authBlocked/);
 assert.match(sync, /miSyncReauthenticate/);
 assert.match(index, /miWakeServices/);
+assert.match(index, /\/api\/wake/);
+assert.match(index, /crypt-entreprise\.onrender\.com\/api\/wake/);
 assert.match(index, /setInterval\(miWakeServices,300000\)/);
 assert.match(index, /mi-accept-invite/);
 assert.match(sync, /mi-personnel-invite/);

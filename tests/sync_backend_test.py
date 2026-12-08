@@ -651,3 +651,17 @@ main.update_manageink_member_status(
     admin_identity, db
 )
 assert inactive.status == "active"
+
+
+# /api/health is a readiness check and must return a failure if PostgreSQL is down.
+from fastapi.testclient import TestClient
+with TestClient(main.app) as health_client:
+    ready = health_client.get("/api/health")
+    assert ready.status_code == 200, ready.text
+    original_connect = main.engine.connect
+    main.engine.connect = lambda: (_ for _ in ()).throw(RuntimeError("database offline"))
+    try:
+        unavailable = health_client.get("/api/health")
+        assert unavailable.status_code == 503, unavailable.text
+    finally:
+        main.engine.connect = original_connect
