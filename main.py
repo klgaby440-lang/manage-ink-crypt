@@ -1496,7 +1496,7 @@ def create_crypt_dv_request(
     return {
         "accepted": True,
         "request_code": entry.request_code,
-        "notification": "sent" if sent else "queued",
+        "notification": "sent" if sent else "pending",
         "message": "Votre demande a bien été enregistrée.",
     }
 
@@ -1539,9 +1539,28 @@ def list_crypt_dv_requests(
         "purpose": row.purpose,
         "features": json.loads(row.features_json or "[]"),
         "details": row.details,
+        "sketch": row.sketch,
         "deadline": row.deadline,
         "budget": row.budget,
         "status": row.status,
         "notification_status": row.notification_status,
         "created_at": row.created_at.isoformat() if row.created_at else None,
     } for row in rows]}
+
+
+
+@app.post("/api/admin/crypt-dv/requests/{request_code}/notify")
+def retry_crypt_dv_notification(
+    request_code: str,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    if str(identity.get("email") or "").strip().lower() != CRYPT_DV_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Accès réservé à l'administrateur CRYPT Design and Vision.")
+    row = db.query(CryptDVRequest).filter_by(request_code=request_code.strip().upper()).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    sent = _send_crypt_dv_notification(row)
+    row.notification_status = "sent" if sent else "pending"
+    db.commit()
+    return {"request_code": row.request_code, "notification": row.notification_status}
