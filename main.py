@@ -1496,6 +1496,24 @@ def create_crypt_dv_request(
     }
 
 
+@app.get("/api/public/crypt-dv/requests/{request_code}")
+def get_public_crypt_dv_request(request_code: str, db: Session = Depends(get_db)):
+    code = request_code.strip().upper()
+    if not re.fullmatch(r"[A-F0-9]{8}", code):
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    row = db.query(CryptDVRequest).filter_by(request_code=code).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    return {
+        "request_code": row.request_code,
+        "company": row.company,
+        "kind": row.project_kind,
+        "status": row.status,
+        "delivery": None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
 @app.get("/api/admin/crypt-dv/requests")
 def list_crypt_dv_requests(
     limit: int = 50,
