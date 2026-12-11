@@ -138,6 +138,26 @@ class ManageInkStoreMessage(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class CryptDVRequest(Base):
+    __tablename__ = "crypt_dv_requests"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    request_code = Column(String(12), nullable=False, unique=True, index=True)
+    contact_name = Column(String(120), nullable=False)
+    company = Column(String(120), nullable=False)
+    email = Column(String(320), nullable=False, index=True)
+    phone = Column(String(40), nullable=True)
+    project_kind = Column(String(80), nullable=False)
+    purpose = Column(Text, nullable=False)
+    features_json = Column(Text, nullable=False, default="[]")
+    details = Column(Text, nullable=True)
+    deadline = Column(String(20), nullable=True)
+    budget = Column(String(80), nullable=True)
+    sketch = Column(Text, nullable=True)
+    status = Column(String(24), nullable=False, default="recue")
+    notification_status = Column(String(24), nullable=False, default="pending")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ManageInkInvitation(Base):
     __tablename__ = "manageink_invitations"
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -174,7 +194,7 @@ class ManageInkSchemaMigration(Base):
     applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 
 # Initialisation des tables PostgreSQL
@@ -184,7 +204,7 @@ def initialize_database():
         "manageink_stores", "manageink_store_members", "manageink_workspaces",
         "manageink_workspace_stores", "manageink_invitations", "manageink_store_messages",
         "manageink_sync_states", "manageink_sync_devices", "manageink_sync_events",
-        "manageink_stock_leases", "manageink_sync_backups", "manageink_schema_migrations"
+        "manageink_stock_leases", "manageink_sync_backups", "manageink_schema_migrations", "crypt_dv_requests"
     }
     missing = sorted(required_tables - set(inspect(engine).get_table_names()))
     if missing:
@@ -216,7 +236,7 @@ def initialize_database():
         if not marker:
             db.add(ManageInkSchemaMigration(
                 version=CURRENT_SCHEMA_VERSION,
-                description="CRYPT SSO, sécurité, messagerie employé chiffrée et approbation des appareils"
+                description="CRYPT SSO, messagerie employé, approbation appareils et demandes CRYPT Design and Vision"
             ))
             db.commit()
         print(f"ManageInk : schéma PostgreSQL vérifié · migration {CURRENT_SCHEMA_VERSION} enregistrée.", flush=True)
@@ -291,14 +311,21 @@ MANAGEINK_PUBLIC_URL = os.getenv("MANAGEINK_PUBLIC_URL", "https://manageink.onre
 MANAGEINK_PRODUCTION_ORIGINS = {
     MANAGEINK_PUBLIC_URL,
     "https://manage-ink-crypt.vercel.app",
+    "https://crypt-dv.vercel.app",
 }
-MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | {
+CHATINK_ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.getenv("CHATINK_ALLOWED_ORIGINS", "").split(",")
+    if item.strip()
+}
+MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | CHATINK_ALLOWED_ORIGINS | {
     item.strip().rstrip("/")
     for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", "").split(",")
     if item.strip()
 }
 LLINK_SERVER_URL = os.getenv("LLINK_SERVER_URL", "https://llink-usz9.onrender.com").strip().rstrip("/")
 MANAGEINK_LLINK_SSO_SECRET = os.getenv("MANAGEINK_LLINK_SSO_SECRET", "").strip()
+CRYPT_DV_INTERNAL_TOKEN = os.getenv("CRYPT_DV_INTERNAL_TOKEN", "").strip()
 
 app = FastAPI(
     title="ManageInk API Core",
@@ -447,6 +474,20 @@ class WorkspaceCreate(BaseModel):
 
 class WorkspaceStoreJoin(BaseModel):
     store_id: str = Field(min_length=8, max_length=64)
+
+
+class CryptDVRequestCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    company: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=320)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    kind: str = Field(min_length=2, max_length=80)
+    purpose: str = Field(min_length=5, max_length=1000)
+    features: List[str] = Field(default_factory=list, max_length=20)
+    details: Optional[str] = Field(default=None, max_length=3000)
+    deadline: Optional[str] = Field(default=None, max_length=20)
+    budget: Optional[str] = Field(default=None, max_length=80)
+    sketch: Optional[str] = Field(default=None, max_length=2_000_000)
 
 
 class LlinkChatTurn(BaseModel):
@@ -737,6 +778,36 @@ def crypt_login(data: CryptLogin, response: Response, request: Request):
         httponly=False, secure=True, samesite="lax", path="/"
     )
     return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
+
+@app.post("/api/chatink/auth/login")
+def chatink_crypt_login(data: CryptLogin, request: Request):
+    """Échange des identifiants CRYPT vérifiés contre un ticket Llink à portée ChatInk."""
+    _validate_request_origin(request)
+    if len(MANAGEINK_LLINK_SSO_SECRET) < 32:
+        raise HTTPException(status_code=503, detail="La connexion sécurisée ChatInk n'est pas configurée.")
+    result, _ = crypt_request("/api/v1/auth/login", data.model_dump())
+    account = result.get("account") or {}
+    crypt_id = str(account.get("crypt_id") or "").strip().upper()
+    email = str(account.get("email") or "").strip().lower()
+    if not re.fullmatch(r"INK_[A-HJ-NP-Z2-9]{15}", crypt_id) or not email:
+        raise HTTPException(status_code=502, detail="Le compte CRYPT retourné est incomplet.")
+    now = int(datetime.now(timezone.utc).timestamp())
+    claims = {
+        "iss": "manageink-api", "aud": "llink-api",
+        "sub": crypt_id, "uid": "chatink_" + crypt_id.lower(),
+        "crypt_id": crypt_id, "email": email,
+        "full_name": str(account.get("full_name") or account.get("name") or "").strip(),
+        "auth_source": "crypt", "scope": "chatink",
+        "iat": now, "nbf": now, "exp": now + 7200,
+        "jti": secrets.token_urlsafe(24),
+    }
+    return {
+        "access_token": jwt.encode(claims, MANAGEINK_LLINK_SSO_SECRET, algorithm="HS256"),
+        "token_type": "bearer",
+        "expires_in": 7200,
+        "user": {"uid": claims["uid"], "crypt_id": crypt_id, "email": email, "full_name": claims["full_name"]},
+    }
+
 
 @app.post("/api/identity/logout")
 def crypt_logout(response: Response, request: Request):
@@ -1333,3 +1404,163 @@ def health():
         "database": "connected",
         "entreprise": "CRYPT Enterprise"
     }
+
+
+
+# --- Demandes publiques CRYPT Design and Vision ---
+CRYPT_DV_ADMIN_EMAIL = "klgaby440@gmail.com"
+_crypt_dv_rate_window: dict[str, list[float]] = {}
+
+
+def _crypt_dv_rate_limit(client_key: str) -> None:
+    import time
+    now = time.monotonic()
+    hits = [stamp for stamp in _crypt_dv_rate_window.get(client_key, []) if now - stamp < 600]
+    if len(hits) >= 5:
+        raise HTTPException(status_code=429, detail="Trop de demandes. Réessayez dans quelques minutes.")
+    hits.append(now)
+    _crypt_dv_rate_window[client_key] = hits
+
+
+def _send_crypt_dv_notification(entry: CryptDVRequest) -> bool:
+    if len(CRYPT_DV_INTERNAL_TOKEN) < 32:
+        return False
+    payload = {
+        "request_code": entry.request_code,
+        "name": entry.contact_name,
+        "company": entry.company,
+        "email": entry.email,
+        "phone": entry.phone or "",
+        "kind": entry.project_kind,
+        "purpose": entry.purpose,
+        "features": json.loads(entry.features_json or "[]"),
+        "details": entry.details or "",
+        "deadline": entry.deadline or "",
+        "budget": entry.budget or "",
+        "created_at": entry.created_at.isoformat() if entry.created_at else "",
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        LLINK_SERVER_URL + "/api/internal/crypt-dv/notify",
+        data=body,
+        headers={
+            "Authorization": "Bearer " + CRYPT_DV_INTERNAL_TOKEN,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=18) as response:
+            return 200 <= response.status < 300
+    except Exception:
+        # La demande reste enregistrée même si le fournisseur de messagerie est temporairement indisponible.
+        return False
+
+
+@app.post("/api/public/crypt-dv/requests", status_code=201)
+def create_crypt_dv_request(
+    payload: CryptDVRequestCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    _validate_request_origin(request)
+    client_key = request.client.host if request.client else "unknown"
+    _crypt_dv_rate_limit(client_key)
+    email = payload.email.strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(status_code=422, detail="Adresse e-mail invalide.")
+    code = secrets.token_hex(4).upper()
+    entry = CryptDVRequest(
+        request_code=code,
+        contact_name=payload.name.strip(),
+        company=payload.company.strip(),
+        email=email,
+        phone=(payload.phone or "").strip() or None,
+        project_kind=payload.kind.strip(),
+        purpose=payload.purpose.strip(),
+        features_json=json.dumps(payload.features, ensure_ascii=False),
+        details=(payload.details or "").strip() or None,
+        deadline=(payload.deadline or "").strip() or None,
+        budget=(payload.budget or "").strip() or None,
+        sketch=(payload.sketch or "").strip() or None,
+        status="recue",
+        notification_status="pending",
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    sent = _send_crypt_dv_notification(entry)
+    entry.notification_status = "sent" if sent else "pending"
+    db.commit()
+    return {
+        "accepted": True,
+        "request_code": entry.request_code,
+        "notification": "sent" if sent else "pending",
+        "message": "Votre demande a bien été enregistrée.",
+    }
+
+
+@app.get("/api/public/crypt-dv/requests/{request_code}")
+def get_public_crypt_dv_request(request_code: str, db: Session = Depends(get_db)):
+    code = request_code.strip().upper()
+    if not re.fullmatch(r"[A-F0-9]{8}", code):
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    row = db.query(CryptDVRequest).filter_by(request_code=code).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    return {
+        "request_code": row.request_code,
+        "company": row.company,
+        "kind": row.project_kind,
+        "status": row.status,
+        "delivery": None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@app.get("/api/admin/crypt-dv/requests")
+def list_crypt_dv_requests(
+    limit: int = 50,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    if str(identity.get("email") or "").strip().lower() != CRYPT_DV_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Accès réservé à l'administrateur CRYPT Design and Vision.")
+    safe_limit = max(1, min(int(limit), 100))
+    rows = db.query(CryptDVRequest).order_by(CryptDVRequest.created_at.desc()).limit(safe_limit).all()
+    return {"requests": [{
+        "request_code": row.request_code,
+        "name": row.contact_name,
+        "company": row.company,
+        "email": row.email,
+        "phone": row.phone,
+        "kind": row.project_kind,
+        "purpose": row.purpose,
+        "features": json.loads(row.features_json or "[]"),
+        "details": row.details,
+        "sketch": row.sketch,
+        "deadline": row.deadline,
+        "budget": row.budget,
+        "status": row.status,
+        "notification_status": row.notification_status,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    } for row in rows]}
+
+
+
+@app.post("/api/admin/crypt-dv/requests/{request_code}/notify")
+def retry_crypt_dv_notification(
+    request_code: str,
+    identity: dict = Depends(current_crypt_identity),
+    db: Session = Depends(get_db),
+):
+    if str(identity.get("email") or "").strip().lower() != CRYPT_DV_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Accès réservé à l'administrateur CRYPT Design and Vision.")
+    row = db.query(CryptDVRequest).filter_by(request_code=request_code.strip().upper()).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Demande introuvable.")
+    sent = _send_crypt_dv_notification(row)
+    row.notification_status = "sent" if sent else "pending"
+    db.commit()
+    return {"request_code": row.request_code, "notification": row.notification_status}

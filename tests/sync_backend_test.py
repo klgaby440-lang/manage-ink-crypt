@@ -586,7 +586,7 @@ csrf = "same-origin-csrf-token"
 main._validate_request_origin(_csrf_request(cookie=csrf, header=csrf), require_csrf=True)
 
 main.initialize_database()
-assert db.query(main.ManageInkSchemaMigration).filter_by(version=9).count() == 1
+assert db.query(main.ManageInkSchemaMigration).filter_by(version=10).count() == 1
 assert db.query(main.ManageInkStoreMessage).count() == 2
 message_columns = {column["name"] for column in main.inspect(engine).get_columns("manageink_store_messages")}
 assert "recipient_crypt_id" in message_columns

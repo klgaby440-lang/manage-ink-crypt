@@ -80,12 +80,14 @@ jobs:
           grep -q 'MANAGEINK_ALLOWED_ORIGINS' main.py
           grep -q '/api/llink/chat' main.py
           grep -q 'MANAGEINK_LLINK_SSO_SECRET' main.py
+          grep -q '/api/chatink/auth/login' main.py
+          grep -q '/api/public/crypt-dv/requests' main.py
           grep -q '/api/llink/chat' app/index.html
           grep -q '/api/stores/' app/index.html
           grep -q 'manageink_store_messages' main.py
           grep -q 'ManageInkStoreMessage' main.py
           grep -q '_encrypt_text' main.py
-          grep -q 'CURRENT_SCHEMA_VERSION = 9' main.py
+          grep -q 'CURRENT_SCHEMA_VERSION = 10' main.py
           grep -q 'recipient_crypt_id' main.py
           grep -q '/api/stores/{store_id}/staff' main.py
           grep -q 'X-ManageInk-CSRF' app/index.html
