@@ -773,6 +773,36 @@ def crypt_login(data: CryptLogin, response: Response, request: Request):
     )
     return {"account": result.get("account"), "message": result.get("message", "Connexion réussie.")}
 
+@app.post("/api/chatink/auth/login")
+def chatink_crypt_login(data: CryptLogin, request: Request):
+    """Échange des identifiants CRYPT vérifiés contre un ticket Llink à portée ChatInk."""
+    _validate_request_origin(request)
+    if len(MANAGEINK_LLINK_SSO_SECRET) < 32:
+        raise HTTPException(status_code=503, detail="La connexion sécurisée ChatInk n'est pas configurée.")
+    result, _ = crypt_request("/api/v1/auth/login", data.model_dump())
+    account = result.get("account") or {}
+    crypt_id = str(account.get("crypt_id") or "").strip().upper()
+    email = str(account.get("email") or "").strip().lower()
+    if not re.fullmatch(r"INK_[A-HJ-NP-Z2-9]{15}", crypt_id) or not email:
+        raise HTTPException(status_code=502, detail="Le compte CRYPT retourné est incomplet.")
+    now = int(datetime.now(timezone.utc).timestamp())
+    claims = {
+        "iss": "manageink-api", "aud": "llink-api",
+        "sub": crypt_id, "uid": "chatink_" + crypt_id.lower(),
+        "crypt_id": crypt_id, "email": email,
+        "full_name": str(account.get("full_name") or account.get("name") or "").strip(),
+        "auth_source": "crypt", "scope": "chatink",
+        "iat": now, "nbf": now, "exp": now + 7200,
+        "jti": secrets.token_urlsafe(24),
+    }
+    return {
+        "access_token": jwt.encode(claims, MANAGEINK_LLINK_SSO_SECRET, algorithm="HS256"),
+        "token_type": "bearer",
+        "expires_in": 7200,
+        "user": {"uid": claims["uid"], "crypt_id": crypt_id, "email": email, "full_name": claims["full_name"]},
+    }
+
+
 @app.post("/api/identity/logout")
 def crypt_logout(response: Response, request: Request):
     _validate_request_origin(request, require_csrf=bool(request.cookies.get(MANAGEINK_COOKIE_NAME)))
