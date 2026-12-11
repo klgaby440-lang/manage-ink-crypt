@@ -313,7 +313,12 @@ MANAGEINK_PRODUCTION_ORIGINS = {
     "https://manage-ink-crypt.vercel.app",
     "https://crypt-dv.vercel.app",
 }
-MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | {
+CHATINK_ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.getenv("CHATINK_ALLOWED_ORIGINS", "").split(",")
+    if item.strip()
+}
+MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | CHATINK_ALLOWED_ORIGINS | {
     item.strip().rstrip("/")
     for item in os.getenv("MANAGEINK_ALLOWED_ORIGINS", "").split(",")
     if item.strip()
