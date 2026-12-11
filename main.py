@@ -798,13 +798,14 @@ def chatink_crypt_login(data: CryptLogin, request: Request):
         "crypt_id": crypt_id, "email": email,
         "full_name": str(account.get("full_name") or account.get("name") or "").strip(),
         "auth_source": "crypt", "scope": "chatink",
-        "iat": now, "nbf": now, "exp": now + 7200,
+        "iat": now, "nbf": now, "exp": now + 2592000,
         "jti": secrets.token_urlsafe(24),
     }
     return {
         "access_token": jwt.encode(claims, MANAGEINK_LLINK_SSO_SECRET, algorithm="HS256"),
         "token_type": "bearer",
-        "expires_in": 7200,
+        "expires_in": 2592000,
+        "session_expires_at": now + 2592000,
         "user": {"uid": claims["uid"], "crypt_id": crypt_id, "email": email, "full_name": claims["full_name"]},
     }
 
