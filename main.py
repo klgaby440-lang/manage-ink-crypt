@@ -1470,7 +1470,7 @@ def create_crypt_dv_request(
     email = payload.email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(status_code=422, detail="Adresse e-mail invalide.")
-    code = secrets.token_hex(4).upper()
+    code = "CDV-" + secrets.token_hex(4).upper()
     entry = CryptDVRequest(
         request_code=code,
         contact_name=payload.name.strip(),
@@ -1504,7 +1504,7 @@ def create_crypt_dv_request(
 @app.get("/api/public/crypt-dv/requests/{request_code}")
 def get_public_crypt_dv_request(request_code: str, db: Session = Depends(get_db)):
     code = request_code.strip().upper()
-    if not re.fullmatch(r"[A-F0-9]{8}", code):
+    if not re.fullmatch(r"CDV-[A-F0-9]{8}", code):
         raise HTTPException(status_code=404, detail="Demande introuvable.")
     row = db.query(CryptDVRequest).filter_by(request_code=code).first()
     if not row:
