@@ -320,6 +320,7 @@ MANAGEINK_ALLOWED_ORIGINS = MANAGEINK_PRODUCTION_ORIGINS | {
 }
 LLINK_SERVER_URL = os.getenv("LLINK_SERVER_URL", "https://llink-usz9.onrender.com").strip().rstrip("/")
 MANAGEINK_LLINK_SSO_SECRET = os.getenv("MANAGEINK_LLINK_SSO_SECRET", "").strip()
+CRYPT_DV_INTERNAL_TOKEN = os.getenv("CRYPT_DV_INTERNAL_TOKEN", "").strip()
 
 app = FastAPI(
     title="ManageInk API Core",
@@ -1417,7 +1418,7 @@ def _crypt_dv_rate_limit(client_key: str) -> None:
 
 
 def _send_crypt_dv_notification(entry: CryptDVRequest) -> bool:
-    if len(MANAGEINK_LLINK_SSO_SECRET) < 32:
+    if len(CRYPT_DV_INTERNAL_TOKEN) < 32:
         return False
     payload = {
         "request_code": entry.request_code,
@@ -1438,7 +1439,7 @@ def _send_crypt_dv_notification(entry: CryptDVRequest) -> bool:
         LLINK_SERVER_URL + "/api/internal/crypt-dv/notify",
         data=body,
         headers={
-            "Authorization": "Bearer " + MANAGEINK_LLINK_SSO_SECRET,
+            "Authorization": "Bearer " + CRYPT_DV_INTERNAL_TOKEN,
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
