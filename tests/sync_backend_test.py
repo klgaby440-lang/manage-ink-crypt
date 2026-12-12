@@ -458,7 +458,7 @@ cashier_member = sync_api._member(db, store_id, cashier_identity)[1]
 cashier_base_snapshot = sync_api._project_snapshot_for_member(manager_purchase_snapshot, cashier_member)
 cashier_purchase_snapshot = {
     **cashier_base_snapshot,
-    "p": [{**cashier_base_snapshot["p"][0], "q": 7}],
+    "p": [{**cashier_base_snapshot["p"][0], "q": 10}],
     "transactions": cashier_base_snapshot["transactions"] + [{
         "id": cashier_purchase_id, "type": "purchase", "lines": [cashier_purchase_line],
         "total": 12, "date": timestamp[:10], "time": "10:06:00", "at": timestamp
@@ -500,11 +500,11 @@ return_line = {
 return_snapshot = {
     **canonical_after_concurrent,
     "p": [{**canonical_after_concurrent["p"][0], "q": 13}],
-    "transactions": manager_purchase_snapshot["transactions"] + [{
+    "transactions": canonical_after_concurrent["transactions"] + [{
         "id": return_id, "type": "return", "lines": [return_line],
-        "total": 40, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
+        "total": 70, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
     }],
-    "movements": manager_purchase_snapshot["movements"] + [{
+    "movements": canonical_after_concurrent["movements"] + [{
         **movement, "id": str(uuid.uuid4()), "transactionId": return_id,
         "qty": 7, "delta": 7, "unitPrice": 10, "total": 70,
         "stockBefore": 6, "stockAfter": 13
