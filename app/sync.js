@@ -417,7 +417,11 @@
       await queueSnapshot(clone(D), state, "snapshot");
       return true;
     }
-    if (remote.revision > Number(state.serverRevision || 0)) {
+    // A push can be accepted at this revision after another device's
+    // event was merged into the canonical snapshot. Compare payload hashes as
+    // well as revisions so this device also adopts the combined stock.
+    var remoteHash = await digest(remote.snapshot);
+    if (remote.revision > Number(state.serverRevision || 0) || remoteHash !== currentHash) {
       await applyRemote(remote, state);
     } else {
       state.cursor = remote.cursor;
