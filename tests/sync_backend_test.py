@@ -379,12 +379,80 @@ sale_replay = sync_api.sync_push(sale_request, admin_identity, db)
 assert sale_replay["results"][0]["status"] == "duplicate", sale_replay
 assert sale_replay["revision"] == 4
 
+# Two independent devices sell from the same base snapshot. The second stale
+# cashier event must be rebased onto the latest canonical stock, not overwrite it.
+cashier_sale_id = str(uuid.uuid4())
+cashier_sale_line = {
+    "productId": 1, "productName": "Peinture", "qty": 3,
+    "unitPrice": 15, "costUnit": 10, "total": 45,
+    "delta": -3, "stockBefore": 10, "stockAfter": 7
+}
+cashier_base_snapshot = sync_api._project_snapshot_for_member(base_snapshot, cashier_member)
+cashier_stale_snapshot = {
+    **cashier_base_snapshot,
+    "p": [{**cashier_base_snapshot["p"][0], "q": 7}],
+    "transactions": [{
+        "id": cashier_sale_id, "type": "sale", "lines": [cashier_sale_line],
+        "total": 45, "date": timestamp[:10], "time": "10:02:00", "at": timestamp
+    }],
+    "movements": [{
+        "id": str(uuid.uuid4()), "transactionId": cashier_sale_id,
+        "productId": 1, "productName": "Peinture", "qty": 3,
+        "delta": -3, "unitPrice": 15, "total": 45,
+        "stockBefore": 10, "stockAfter": 7,
+        "date": timestamp[:10], "time": "10:02:00", "at": timestamp
+    }],
+    "sa": [{
+        "id": str(uuid.uuid4()), "transactionId": cashier_sale_id, "productId": 1,
+        "n": "Peinture", "q": 3, "unitPrice": 15, "costUnit": 10,
+        "costTotal": 30, "t": 45, "d": timestamp[:10], "h": "10:02:00"
+    }]
+}
+cashier_stale_operation_id = str(uuid.uuid4())
+cashier_stale_request = sync_api.SyncPushRequest(
+    store_id=store_id, device_id=cashier_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=cashier_stale_operation_id, base_revision=1,
+        operation_type="snapshot", snapshot=cashier_stale_snapshot
+    )]
+)
+cashier_stale_ack = sync_api.sync_push(cashier_stale_request, cashier_identity, db)
+assert cashier_stale_ack["results"][0]["status"] == "accepted", cashier_stale_ack
+assert cashier_stale_ack["revision"] == 5
+canonical_after_concurrent = json.loads(sync_api._decrypt_text(
+    db.query(sync_api.ManageInkSyncState).filter_by(store_id=store_id).one().payload_json
+))
+assert canonical_after_concurrent["p"][0]["q"] == 6, canonical_after_concurrent["p"]
+assert {row["id"] for row in canonical_after_concurrent["transactions"]} == {
+    sale_id, manager_sale_id, purchase_id, cashier_sale_id
+}
+# The exact same stale request is idempotent and cannot decrement stock twice.
+cashier_stale_replay = sync_api.sync_push(cashier_stale_request, cashier_identity, db)
+assert cashier_stale_replay["results"][0]["status"] == "duplicate", cashier_stale_replay
+assert cashier_stale_replay["revision"] == 5
+
+# A stale sale with an existing transaction ID but modified content is rejected.
+tampered_stale = {
+    **cashier_stale_snapshot,
+    "transactions": [{**cashier_stale_snapshot["transactions"][0], "total": 999}]
+}
+tampered_ack = sync_api.sync_push(sync_api.SyncPushRequest(
+    store_id=store_id, device_id=cashier_device,
+    operations=[sync_api.SyncSnapshotOperation(
+        operation_id=str(uuid.uuid4()), base_revision=1,
+        operation_type="snapshot", snapshot=tampered_stale
+    )]
+), cashier_identity, db)
+assert tampered_ack["results"][0]["status"] == "conflict", tampered_ack
+assert tampered_ack["revision"] == 5
+
+
 # Cashiers may not purchase stock, even though they receive the product catalogue.
 cashier_purchase_id = str(uuid.uuid4())
 cashier_purchase_line = {
     "productId": 1, "productName": "Peinture", "qty": 1,
     "unitPrice": 12, "costUnit": 10, "total": 12,
-    "delta": 1, "stockBefore": 9, "stockAfter": 10
+    "delta": 1, "stockBefore": 6, "stockAfter": 7
 }
 cashier_member = sync_api._member(db, store_id, cashier_identity)[1]
 cashier_base_snapshot = sync_api._project_snapshot_for_member(manager_purchase_snapshot, cashier_member)
@@ -404,12 +472,12 @@ cashier_purchase_snapshot = {
 cashier_purchase = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=cashier_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=4,
+        operation_id=str(uuid.uuid4()), base_revision=5,
         operation_type="snapshot", snapshot=cashier_purchase_snapshot
     )]
 ), cashier_identity, db)
 assert cashier_purchase["results"][0]["status"] == "rejected", cashier_purchase
-assert cashier_purchase["revision"] == 4
+assert cashier_purchase["revision"] == 5
 
 # A stale revision is reported as a conflict, without deleting local records.
 stale = sync_api.sync_push(sync_api.SyncPushRequest(
@@ -420,42 +488,42 @@ stale = sync_api.sync_push(sync_api.SyncPushRequest(
     )]
 ), cashier_identity, db)
 assert stale["results"][0]["status"] == "conflict", stale
-assert stale["revision"] == 4
+assert stale["revision"] == 5
 
-# Returns cannot exceed the three units sold across both active devices.
+# Returning seven units is invalid because only six units have been sold.
 return_id = str(uuid.uuid4())
 return_line = {
-    "productId": 1, "productName": "Peinture", "qty": 4,
-    "unitPrice": 10, "costUnit": 10, "total": 40,
-    "delta": 4, "stockBefore": 9, "stockAfter": 13
+    "productId": 1, "productName": "Peinture", "qty": 7,
+    "unitPrice": 10, "costUnit": 10, "total": 70,
+    "delta": 7, "stockBefore": 6, "stockAfter": 13
 }
 return_snapshot = {
-    **manager_purchase_snapshot,
-    "p": [{**manager_purchase_snapshot["p"][0], "q": 13}],
-    "transactions": manager_purchase_snapshot["transactions"] + [{
+    **canonical_after_concurrent,
+    "p": [{**canonical_after_concurrent["p"][0], "q": 13}],
+    "transactions": canonical_after_concurrent["transactions"] + [{
         "id": return_id, "type": "return", "lines": [return_line],
-        "total": 40, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
+        "total": 70, "date": timestamp[:10], "time": "10:10:00", "at": timestamp
     }],
-    "movements": manager_purchase_snapshot["movements"] + [{
+    "movements": canonical_after_concurrent["movements"] + [{
         **movement, "id": str(uuid.uuid4()), "transactionId": return_id,
-        "qty": 4, "delta": 4, "unitPrice": 10, "total": 40,
-        "stockBefore": 9, "stockAfter": 13
+        "qty": 7, "delta": 7, "unitPrice": 10, "total": 70,
+        "stockBefore": 6, "stockAfter": 13
     }]
 }
 oversized_return = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=admin_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=4,
+        operation_id=str(uuid.uuid4()), base_revision=5,
         operation_type="snapshot", snapshot=return_snapshot
     )]
 ), admin_identity, db)
 assert oversized_return["results"][0]["status"] == "conflict", oversized_return
-assert oversized_return["revision"] == 4
+assert oversized_return["revision"] == 5
 
 # Only administrators can add a product.
 new_product_snapshot = {
-    **manager_purchase_snapshot,
-    "p": manager_purchase_snapshot["p"] + [{
+    **canonical_after_concurrent,
+    "p": canonical_after_concurrent["p"] + [{
         "id": 2, "n": "Rouleau", "q": 5, "t": 1,
         "a": 3, "v": 7, "active": True, "barcode": ""
     }]
@@ -463,12 +531,12 @@ new_product_snapshot = {
 product_add = sync_api.sync_push(sync_api.SyncPushRequest(
     store_id=store_id, device_id=admin_device,
     operations=[sync_api.SyncSnapshotOperation(
-        operation_id=str(uuid.uuid4()), base_revision=4,
+        operation_id=str(uuid.uuid4()), base_revision=5,
         operation_type="snapshot", snapshot=new_product_snapshot
     )]
 ), admin_identity, db)
 assert product_add["results"][0]["status"] == "accepted", product_add
-assert product_add["revision"] == 5
+assert product_add["revision"] == 6
 
 # Role projections expose only the catalogue and data each member needs.
 admin_member = sync_api._member(db, store_id, admin_identity)[1]
@@ -497,7 +565,7 @@ assert registered_cashier["status"] == "approved", registered_cashier
 
 # A durable encrypted server backup follows every accepted snapshot.
 backup = db.query(sync_api.ManageInkSyncBackup).filter_by(store_id=store_id).one()
-assert backup.revision == 5
+assert backup.revision == 6
 assert backup.payload_json.startswith(sync_api._ENCRYPTED_PREFIX)
 assert json.loads(sync_api._decrypt_text(backup.payload_json)) == new_product_snapshot
 assert backup.checksum == sync_api._checksum(sync_api._decrypt_text(backup.payload_json))
@@ -638,9 +706,9 @@ assert platform_report["stores_active"] == 1
 assert platform_report["unique_active_users"] == 3
 assert platform_report["unique_products"] >= 1
 assert any(row["name"] == "Peinture" and row["currency"] == "CDF" for row in platform_report["products"])
-assert platform_report["sales_count_total"] == 2, platform_report
+assert platform_report["sales_count_total"] == 3, platform_report
 assert platform_report["purchase_count_total"] == 1
-assert platform_report["commercial_by_currency"]["CDF"]["sales_amount"] == 43
+assert platform_report["commercial_by_currency"]["CDF"]["sales_amount"] == 88
 assert platform_report["commercial_by_currency"]["CDF"]["purchase_amount"] == 24
 assert platform_report["commercial_by_currency"]["CDF"]["inventory_purchase_value"] > 0
 assert platform_report["commercial_by_currency"]["CDF"]["inventory_sale_value"] > 0

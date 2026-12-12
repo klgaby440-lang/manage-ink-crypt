@@ -351,12 +351,12 @@ def _merge_role_snapshot(previous, incoming, member):
         str(row.get("id")): row for row in incoming.get("p", [])
         if isinstance(row, dict) and row.get("id") is not None
     }
-    if set(old_products) != set(incoming_products):
+    if set(incoming_products) - set(old_products):
         raise HTTPException(status_code=403, detail="Le catalogue de la boutique ne peut être créé ou supprimé depuis ce rôle.")
     updated_products = []
     for product_id, old_product in old_products.items():
         product = copy.deepcopy(old_product)
-        if "q" in incoming_products[product_id]:
+        if product_id in incoming_products and "q" in incoming_products[product_id]:
             product["q"] = incoming_products[product_id]["q"]
         updated_products.append(product)
     result["p"] = updated_products
@@ -411,6 +411,92 @@ def _merge_role_snapshot(previous, incoming, member):
     # Keep all server-only collections and store settings. They are never replaced
     # by the reduced snapshot sent by a cashier or stock manager.
     result["s"] = copy.deepcopy(previous.get("s", {}))
+    return result
+
+
+def _merge_concurrent_snapshot(previous, incoming, member):
+    """Rebase new immutable business events from a stale device onto the latest store state."""
+    if not isinstance(incoming, dict):
+        raise HTTPException(status_code=422, detail="Instantané local invalide.")
+
+    if _is_admin(member):
+        result = copy.deepcopy(previous)
+        old_products = _by_id(previous.get("p", []))
+        incoming_products = _by_id(incoming.get("p", []))
+        products = [copy.deepcopy(row) for row in previous.get("p", []) if isinstance(row, dict)]
+
+        # Preserve products created by another device after this device's base
+        # revision. A stale client may not remove or overwrite concurrent edits.
+        for product_id, incoming_product in incoming_products.items():
+            current_product = old_products.get(product_id)
+            if current_product is None:
+                products.append(copy.deepcopy(incoming_product))
+                continue
+            current_catalog = copy.deepcopy(current_product)
+            incoming_catalog = copy.deepcopy(incoming_product)
+            current_catalog.pop("q", None)
+            incoming_catalog.pop("q", None)
+            if incoming_catalog != current_catalog:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Le catalogue a changé sur un autre appareil. Actualisez avant de modifier cet article."
+                )
+        if incoming.get("s", {}) != previous.get("s", {}):
+            raise HTTPException(
+                status_code=409,
+                detail="Les paramètres de la boutique ont changé sur un autre appareil. Actualisez avant de les modifier."
+            )
+        result["p"] = products
+
+        # Merge immutable, ID-addressed records by addition. Existing rows are
+        # never replaced; edits to mutable records must be retried on a fresh pull.
+        collections = (
+            "transactions", "movements", "sa", "pu", "db", "ch", "rh", "ds",
+            "priceHistory", "returns", "losses"
+        )
+        for name in collections:
+            old_rows = _by_id(previous.get(name, []))
+            incoming_rows = _by_id(incoming.get(name, []))
+            combined = [copy.deepcopy(row) for row in previous.get(name, []) if isinstance(row, dict)]
+            for key, row in incoming_rows.items():
+                if key in old_rows:
+                    if row != old_rows[key]:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Une donnée existante a été modifiée sur un autre appareil : " + name + "."
+                        )
+                    continue
+                combined.append(copy.deepcopy(row))
+            result[name] = combined
+    else:
+        # Keep the role projection (and its permission checks), but restore the
+        # latest canonical stock before adding the unseen transactions below.
+        result = _merge_role_snapshot(previous, incoming, member)
+
+    previous_transactions = _by_id(previous.get("transactions", []))
+    incoming_transactions = _by_id(incoming.get("transactions", []))
+    deltas = {}
+    for transaction_id, transaction in incoming_transactions.items():
+        if transaction_id in previous_transactions:
+            continue
+        for line in transaction.get("lines") or []:
+            product_id = str(line.get("productId", ""))
+            if product_id:
+                deltas[product_id] = deltas.get(product_id, 0) + int(line.get("delta", 0) or 0)
+
+    canonical_products = _by_id(result.get("p", []))
+    for product_id, product in canonical_products.items():
+        current = old_products.get(product_id) if _is_admin(member) else _by_id(previous.get("p", [])).get(product_id)
+        if current is None:
+            continue
+        product["q"] = int(current.get("q", 0) or 0) + deltas.get(product_id, 0)
+
+    # Keep the original product ordering while applying the computed quantities.
+    quantities = {key: row.get("q", 0) for key, row in canonical_products.items()}
+    result["p"] = [
+        {**row, "q": quantities.get(str(row.get("id")), row.get("q", 0))}
+        for row in result.get("p", []) if isinstance(row, dict)
+    ]
     return result
 
 
@@ -765,12 +851,24 @@ def sync_push(data: SyncPushRequest, identity: dict = Depends(current_crypt_iden
             else:
                 if operation.operation_type == "bootstrap":
                     raise HTTPException(status_code=409, detail="La synchronisation de cette boutique est déjà initialisée.")
-                if operation.base_revision != state.revision:
-                    results.append({"operation_id": operation.operation_id, "status": "conflict", "code": "revision_conflict", "current_revision": state.revision, "message": "Une autre caisse a synchronisé avant cet appareil."})
+                if operation.base_revision > state.revision:
+                    results.append({"operation_id": operation.operation_id, "status": "conflict", "code": "revision_conflict", "current_revision": state.revision, "message": "La révision de l'appareil est plus récente que celle du serveur. Actualisez la synchronisation."})
                     db.rollback()
                     break
                 previous_snapshot = json.loads(_decrypt_text(state.payload_json))
-                canonical_snapshot = _merge_role_snapshot(previous_snapshot, operation.snapshot, member)
+                if operation.base_revision < state.revision:
+                    current_transaction_ids = set(_by_id(previous_snapshot.get("transactions", [])).keys())
+                    incoming_transaction_ids = set(_by_id(operation.snapshot.get("transactions", [])).keys())
+                    # A stale snapshot that contains no new transaction is not
+                    # safe to replay as a stock change. Keep the normal conflict
+                    # path for settings/catalogue edits and old snapshots.
+                    if not (incoming_transaction_ids - current_transaction_ids):
+                        results.append({"operation_id": operation.operation_id, "status": "conflict", "code": "revision_conflict", "current_revision": state.revision, "message": "Une autre caisse a synchronisé avant cet appareil. Actualisez avant de réessayer."})
+                        db.rollback()
+                        break
+                    canonical_snapshot = _merge_concurrent_snapshot(previous_snapshot, operation.snapshot, member)
+                else:
+                    canonical_snapshot = _merge_role_snapshot(previous_snapshot, operation.snapshot, member)
                 new_transactions, _unused = _validate_transition(
                     previous_snapshot, canonical_snapshot, member, data.store_id, data.device_id, db
                 )
