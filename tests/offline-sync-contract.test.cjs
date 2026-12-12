@@ -65,6 +65,7 @@ assert.match(index, /mi-accept-invite/);
 assert.match(sync, /mi-personnel-invite/);
 assert.match(sync, /data-mi-personnel-status/);
 assert.match(sync, /autoMergeConflict/);
+assert.match(sync, /remoteHash !== currentHash/);
 assert.doesNotMatch(sync, /Quota hors ligne insuffisant|miSyncRefreshLeases|miSyncAllocateFromForm|miSyncReleaseOwnLeases|Réserves de stock par caisse/);
 assert.match(index, /Montant total de la vente/);
 assert.match(index, /async function miSaleSaveTotal/);
@@ -78,7 +79,7 @@ assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|p
 assert.equal(/window\.(?:alert|confirm|prompt)\s*\(|(^|[^\w.])(?:alert|confirm|prompt)\s*\(/.test(sync), false);
 assert.match(sync, /Copie locale avant résolution du conflit/);
 assert.match(sync, /await miOfflinePut\("backups"/);
-assert.match(sw, /manageink-shell-v16/);
+assert.match(sw, /manageink-shell-v17/);
 assert.ok(sw.includes("llink-bridge.js"));
 assert.match(sw, /stock-navigation\.js/);
 assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
