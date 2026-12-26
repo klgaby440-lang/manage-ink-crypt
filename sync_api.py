@@ -1407,15 +1407,22 @@ def manageink_platform_console_stores(
     rows = rows[:limit]
     ids = [row.id for row in rows]
     member_counts = {}
+    members_by_store = {}
     if ids:
-        counts = db.query(
-            ManageInkStoreMember.store_id,
-            func.count(ManageInkStoreMember.id),
-        ).filter(
+        member_rows = db.query(ManageInkStoreMember).filter(
             ManageInkStoreMember.store_id.in_(ids),
             ManageInkStoreMember.status == "active",
-        ).group_by(ManageInkStoreMember.store_id).all()
-        member_counts = {store_id: int(total or 0) for store_id, total in counts}
+        ).order_by(
+            ManageInkStoreMember.store_id.asc(),
+            ManageInkStoreMember.role.asc(),
+            ManageInkStoreMember.crypt_id.asc(),
+        ).all()
+        for member in member_rows:
+            members_by_store.setdefault(member.store_id, []).append({
+                "crypt_id": member.crypt_id,
+                "role": member.role,
+            })
+        member_counts = {store_id: len(items) for store_id, items in members_by_store.items()}
 
     return {
         "status": "ok",
@@ -1427,6 +1434,7 @@ def manageink_platform_console_stores(
             "currency": str(row.currency or "CDF").upper(),
             "is_active": bool(row.is_active),
             "active_members": member_counts.get(row.id, 0),
+            "members": members_by_store.get(row.id, []),
             "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
         } for row in rows],
         "pagination": {
