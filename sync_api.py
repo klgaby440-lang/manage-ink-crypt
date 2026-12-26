@@ -1411,12 +1411,11 @@ def manageink_platform_console_stores(
         counts = db.query(
             ManageInkStoreMember.store_id,
             func.count(ManageInkStoreMember.id),
-            func.sum(1 if False else 0),
         ).filter(
             ManageInkStoreMember.store_id.in_(ids),
             ManageInkStoreMember.status == "active",
         ).group_by(ManageInkStoreMember.store_id).all()
-        member_counts = {store_id: int(total or 0) for store_id, total, _unused in counts}
+        member_counts = {store_id: int(total or 0) for store_id, total in counts}
 
     return {
         "status": "ok",
