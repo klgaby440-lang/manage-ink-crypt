@@ -1411,7 +1411,6 @@ def manageink_platform_console_stores(
     if ids:
         member_rows = db.query(ManageInkStoreMember).filter(
             ManageInkStoreMember.store_id.in_(ids),
-            ManageInkStoreMember.status == "active",
         ).order_by(
             ManageInkStoreMember.store_id.asc(),
             ManageInkStoreMember.role.asc(),
@@ -1421,8 +1420,10 @@ def manageink_platform_console_stores(
             members_by_store.setdefault(member.store_id, []).append({
                 "crypt_id": member.crypt_id,
                 "role": member.role,
+                "status": member.status,
             })
-        member_counts = {store_id: len(items) for store_id, items in members_by_store.items()}
+            if member.status == "active":
+                member_counts[member.store_id] = member_counts.get(member.store_id, 0) + 1
 
     return {
         "status": "ok",
