@@ -41,6 +41,7 @@ for expected_route in (
     ("PUT", "/api/stores/{store_id}/members/{crypt_id}/status"),
     ("POST", "/api/stores/{store_id}/leave"),
     ("GET", "/api/platform/console/overview"),
+    ("GET", "/api/platform/console/stores"),
 ):
     assert expected_route in registered_routes, f"Missing FastAPI route: {expected_route}"
 from sqlalchemy.orm import sessionmaker
@@ -809,3 +810,23 @@ try:
 except HTTPException as exc:
     assert exc.status_code == 409
     db.rollback()
+
+
+# CRYPT Console shop directory is protected and returns only shop references and INK links.
+console_secret = "manageink-console-test-secret-" + ("x" * 32)
+os.environ["MANAGEINK_PLATFORM_SECRET"] = console_secret
+directory = sync_api.manageink_platform_console_stores(
+    platform_key=console_secret, query="", limit=20, offset=0, db=db
+)
+assert directory["status"] == "ok"
+assert directory["stores"][0]["store_id"] == store_id
+assert directory["stores"][0]["owner_crypt_id"] == admin_id
+assert any(member["crypt_id"] == manager_id for member in directory["stores"][0]["members"])
+assert all("email" not in member and "full_name" not in member for member in directory["stores"][0]["members"])
+try:
+    sync_api.manageink_platform_console_stores(
+        platform_key="wrong", query="", limit=20, offset=0, db=db
+    )
+    raise AssertionError("The ManageInk shop directory accepted an invalid console key.")
+except HTTPException as exc:
+    assert exc.status_code == 403
