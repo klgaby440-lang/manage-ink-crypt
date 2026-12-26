@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from fastapi import Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, or_, text
 from sqlalchemy.orm import Session
 
 from main import (
@@ -1364,4 +1364,84 @@ def sync_integrity(store_id: str, identity: dict = Depends(current_crypt_identit
         "backups": {"total": len(backups), "valid": len(backups) - len(backup_errors), "invalid_ids": backup_errors},
         "events": {"total": len(events), "decryptable": len(events) - len(event_errors), "invalid_ids": event_errors},
         "issues": issues
+    }
+
+
+
+@app.get("/api/platform/console/stores")
+def manageink_platform_console_stores(
+    platform_key: str = Header(default="", alias="X-ManageInk-Platform-Key"),
+    query: str = "",
+    limit: int = 100,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+):
+    """Boutiques ManageInk pour le répertoire administrateur CRYPT.
+    Expose uniquement les métadonnées de rattachement, jamais les coordonnées
+    privées, les stocks, transactions ou données commerciales des boutiques.
+    """
+    expected = os.getenv("MANAGEINK_PLATFORM_SECRET", "").strip()
+    if len(expected) < 32:
+        raise HTTPException(status_code=503, detail="La connexion de supervision CRYPT n'est pas configurée.")
+    if not platform_key or not hmac.compare_digest(platform_key, expected):
+        raise HTTPException(status_code=403, detail="Accès de supervision refusé.")
+
+    limit = max(1, min(int(limit or 100), 200))
+    offset = max(0, min(int(offset or 0), 100000))
+    statement = db.query(ManageInkStore).order_by(
+        ManageInkStore.created_at.desc(), ManageInkStore.id.asc()
+    )
+    term = str(query or "").strip()
+    if term:
+        if len(term) < 2:
+            raise HTTPException(status_code=422, detail="Saisis au moins 2 caractères pour rechercher.")
+        pattern = "%" + term.replace("%", "\\%").replace("_", "\\_") + "%"
+        statement = statement.filter(or_(
+            ManageInkStore.name.ilike(pattern, escape="\\"),
+            ManageInkStore.id.ilike(pattern, escape="\\"),
+            ManageInkStore.owner_crypt_id.ilike(pattern, escape="\\"),
+        ))
+
+    rows = statement.offset(offset).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    ids = [row.id for row in rows]
+    member_counts = {}
+    members_by_store = {}
+    if ids:
+        member_rows = db.query(ManageInkStoreMember).filter(
+            ManageInkStoreMember.store_id.in_(ids),
+        ).order_by(
+            ManageInkStoreMember.store_id.asc(),
+            ManageInkStoreMember.role.asc(),
+            ManageInkStoreMember.crypt_id.asc(),
+        ).all()
+        for member in member_rows:
+            members_by_store.setdefault(member.store_id, []).append({
+                "crypt_id": member.crypt_id,
+                "role": member.role,
+                "status": member.status,
+            })
+            if member.status == "active":
+                member_counts[member.store_id] = member_counts.get(member.store_id, 0) + 1
+
+    return {
+        "status": "ok",
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "stores": [{
+            "store_id": row.id,
+            "name": row.name,
+            "owner_crypt_id": row.owner_crypt_id,
+            "currency": str(row.currency or "CDF").upper(),
+            "is_active": bool(row.is_active),
+            "active_members": member_counts.get(row.id, 0),
+            "members": members_by_store.get(row.id, []),
+            "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
+        } for row in rows],
+        "pagination": {
+            "limit": limit,
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": offset + len(rows) if has_more else None,
+        },
     }
